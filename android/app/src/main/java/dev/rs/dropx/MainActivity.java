@@ -2,19 +2,24 @@ package dev.rs.dropx;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.text.format.DateUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -27,57 +32,77 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
+import org.json.JSONException;
 
-import java.net.HttpURLConnection;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
-
-    private static final class Entry {
-        final String name;
-        final String path;
-        final long size;
-        final boolean folder;
-
-        Entry(String name, String path, long size, boolean folder) {
-            this.name = name;
-            this.path = path;
-            this.size = size;
-            this.folder = folder;
-        }
-    }
+    private static final int PORT = 3923;
+    private static final int FILTER_FROM = 9;
+    private static final String[] SORTS = {"Newest", "Name", "Largest"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Entry> entries = new ArrayList<>();
+    private final List<Entry> shown = new ArrayList<>();
+    private final Map<String, Entry> selected = new LinkedHashMap<>();
     private String folder = "/";
+    private String sharedFolder = "";
+    private String free = "";
+    private String problem = "";
     private boolean showingMac;
-    private String macProblem = "";
+    private boolean selecting;
     private boolean connected;
+    private boolean disconnected;
+    private boolean locked;
+    private boolean searching;
+    private boolean searched;
+    private boolean refreshing;
+    private boolean wasBusy;
+    private int generation;
+    private int searchGeneration;
+    private volatile int folderGeneration;
+    private int ticks;
     private Finder finder;
 
-    private TextView connection;
+    private TextView status;
+    private TextView where;
+    private TextView retry;
+    private TextView change;
     private TextView transfersTab;
     private TextView macTab;
+    private TextView location;
+    private EditText filter;
     private TextView summary;
-    private TextView summaryAction;
+    private TextView firstAction;
+    private TextView secondAction;
     private TextView empty;
     private TextView primary;
+    private TextView paste;
     private BaseAdapter adapter;
-
-    private int ticks;
 
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
-            if (!connected && ++ticks % 8 == 0) refresh();
-            render();
+            ticks++;
+            if (!disconnected && !connected && ticks % 8 == 0) refresh();
+            else if (!disconnected && !selecting && ticks % 10 == 0) refresh();
+            if (!disconnected && !connected && ticks % 75 == 0) find();
+            // Redrawing an idle screen only costs battery and blocks accessibility tools.
+            if (wasBusy || TransferService.queue.stream().anyMatch(t -> !t.finished())) render();
             main.postDelayed(this, 400);
         }
     };
@@ -86,12 +111,13 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         finder = new Finder(this);
+        disconnected = Server.disconnected(this);
         buildUi();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
         }
-        handleShare(getIntent());
+        if (Objects.isNull(saved)) handleShare(getIntent());
     }
 
     @Override
@@ -103,12 +129,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        searched = false;
+        render();
         main.post(ticker);
-        refresh();
-        finder.start(found -> {
-            if (!found.equals(Server.address(this))) use(found);
-        }, () -> {
-        });
+        if (!disconnected) {
+            if (Server.load(this).isSet()) refresh();
+            else find();
+            // A wake that the background refused (API 31+) left its items queued; try again now.
+            if (TransferService.queue.stream().anyMatch(t -> t.state == Transfer.State.WAITING)) {
+                TransferService.wake(this);
+            }
+        }
     }
 
     @Override
@@ -116,22 +147,19 @@ public class MainActivity extends Activity {
         super.onPause();
         main.removeCallbacks(ticker);
         finder.stop();
+        searching = false;
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (showingMac && !folder.equals("/")) {
-            folder = folder.substring(0, folder.lastIndexOf('/', folder.length() - 2) + 1);
-            refresh();
-        } else {
-            super.onBackPressed();
-        }
+        if (selecting) stopSelecting();
+        else if (showingMac && !folder.equals("/")) up();
+        else super.onBackPressed();
     }
 
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout root = column();
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -141,51 +169,137 @@ public class MainActivity extends Activity {
             }
             return insets;
         });
-
-        TextView brand = Ui.text(this, 32, R.color.ink);
-        brand.setText("dropx");
-        brand.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
-        brand.setLetterSpacing(-0.03f);
-        brand.setPadding(dp(20), dp(16), dp(20), 0);
-        root.addView(brand);
-
-        connection = Ui.text(this, 14, R.color.muted);
-        connection.setPadding(dp(20), dp(6), dp(20), dp(14));
-        connection.setOnClickListener(v -> editConnection());
-        root.addView(connection);
+        buildHeader(root);
 
         LinearLayout tabs = new LinearLayout(this);
-        tabs.setPadding(dp(16), 0, dp(16), dp(8));
-        transfersTab = tab("Transfers", false);
-        macTab = tab("On Mac", true);
+        tabs.setPadding(dp(16), 0, dp(16), dp(4));
+        transfersTab = tab(false);
+        macTab = tab(true);
         tabs.addView(transfersTab, new LinearLayout.LayoutParams(0, dp(44), 1));
         tabs.addView(macTab, new LinearLayout.LayoutParams(0, dp(44), 1));
         root.addView(tabs);
 
-        LinearLayout summaryRow = new LinearLayout(this);
-        summaryRow.setGravity(Gravity.CENTER_VERTICAL);
-        summaryRow.setPadding(dp(20), 0, dp(8), 0);
-        summary = Ui.text(this, 13, R.color.muted);
-        summary.setFontFeatureSettings("tnum");
-        summaryRow.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        summaryAction = Ui.text(this, 14, R.color.up);
-        summaryAction.setGravity(Gravity.CENTER);
-        summaryAction.setPadding(dp(12), 0, dp(12), 0);
-        summaryAction.setOnClickListener(v -> {
-            if (showingMac) {
-                refresh();
-            } else {
-                TransferService.queue.removeIf(Transfer::finished);
+        location = Ui.text(this, 14, R.color.ink);
+        location.setPadding(dp(20), dp(10), dp(20), dp(2));
+        location.setOnClickListener(v -> {
+            if (!folder.equals("/")) up();
+        });
+        root.addView(location);
+
+        filter = new EditText(this);
+        filter.setHint("Search this folder");
+        filter.setSingleLine(true);
+        filter.setTextSize(15);
+        filter.setBackground(Ui.pill(this, getColor(R.color.rule)));
+        filter.setPadding(dp(16), dp(10), dp(16), dp(10));
+        filter.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                arrange();
                 render();
             }
-        });
-        summaryRow.addView(summaryAction, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
-        root.addView(summaryRow);
 
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+        LinearLayout.LayoutParams inset = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inset.setMargins(dp(16), 0, dp(16), 0);
+        root.addView(filter, inset);
+
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(20), 0, dp(8), 0);
+        summary = Ui.text(this, 13, R.color.muted);
+        summary.setFontFeatureSettings("tnum");
+        toolbar.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        firstAction = action(toolbar, v -> {
+            if (!showingMac) {
+                TransferService.queue.forEach(Transfer::cancel);
+            } else if (selecting) {
+                for (Entry e : shown) selected.put(e.path, e);
+            } else {
+                Server.prefs(this).edit().putInt("sort", (sort() + 1) % SORTS.length).apply();
+                arrange();
+            }
+            render();
+        });
+        secondAction = action(toolbar, v -> {
+            if (!showingMac) TransferService.queue.removeIf(Transfer::finished);
+            else if (selecting) stopSelecting();
+            else selecting = true;
+            render();
+        });
+        root.addView(toolbar);
+
+        root.addView(buildList(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        buildBottomBar(root);
+        setContentView(root);
+        show(false);
+    }
+
+    private void buildHeader(LinearLayout root) {
+        TextView brand = Ui.text(this, 30, R.color.ink);
+        brand.setText("dropx");
+        brand.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        brand.setLetterSpacing(-0.03f);
+        brand.setPadding(dp(20), dp(12), dp(20), 0);
+        root.addView(brand);
+
+        LinearLayout connection = new LinearLayout(this);
+        connection.setGravity(Gravity.CENTER_VERTICAL);
+        connection.setPadding(dp(20), dp(4), dp(16), dp(10));
+        LinearLayout words = column();
+        status = Ui.text(this, 15, R.color.ink);
+        status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        where = Ui.text(this, 13, R.color.muted);
+        words.addView(status);
+        words.addView(where);
+        connection.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        retry = Ui.button(this, "Retry", R.color.ink, R.color.rule);
+        retry.setOnClickListener(v -> {
+            refresh();
+            find();
+            render();
+        });
+        change = Ui.button(this, "Connect", R.color.up, R.color.up_fill);
+        change.setOnClickListener(v -> ConnectionSheet.show(this, connected, new ConnectionSheet.Listener() {
+            @Override
+            public void connect(String address) {
+                use(address);
+            }
+
+            @Override
+            public void search() {
+                setDisconnected(false);
+                connected = false;
+                find();
+                render();
+            }
+
+            @Override
+            public void disconnect(boolean stopServer) {
+                MainActivity.this.disconnect(stopServer);
+            }
+        }));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        gap.setMarginStart(dp(8));
+        connection.addView(retry, gap);
+        connection.addView(change, new LinearLayout.LayoutParams(gap));
+        root.addView(connection);
+    }
+
+    private View buildList() {
         adapter = new BaseAdapter() {
             @Override
             public int getCount() {
-                return showingMac ? entries.size() : TransferService.queue.size();
+                return showingMac ? shown.size() : TransferService.queue.size();
             }
 
             @Override
@@ -201,18 +315,30 @@ public class MainActivity extends Activity {
             @Override
             public View getView(int position, View recycled, ViewGroup parent) {
                 Row row = Objects.isNull(recycled) ? new Row(MainActivity.this) : (Row) recycled;
-                if (showingMac) bind(row, entries.get(position));
+                if (showingMac) bind(row, shown.get(position));
                 else bind(row, TransferService.queue.get(position));
                 return row;
             }
         };
         ListView list = new ListView(this);
         list.setAdapter(adapter);
-        list.setDivider(new android.graphics.drawable.ColorDrawable(getColor(R.color.rule)));
+        list.setDivider(new ColorDrawable(getColor(R.color.rule)));
         list.setDividerHeight(1);
         list.setOnItemClickListener((p, v, position, id) -> {
-            if (showingMac) open(entries.get(position));
+            if (showingMac) tap(shown.get(position));
             else tap(TransferService.queue.get(position));
+            render();
+        });
+        list.setOnItemLongClickListener((p, v, position, id) -> {
+            if (showingMac) {
+                Entry e = shown.get(position);
+                selecting = true;
+                selected.put(e.path, e);
+                render();
+            } else {
+                share(TransferService.queue.get(position));
+            }
+            return true;
         });
 
         empty = Ui.text(this, 16, R.color.muted);
@@ -221,118 +347,160 @@ public class MainActivity extends Activity {
         FrameLayout body = new FrameLayout(this);
         body.addView(list);
         body.addView(empty);
-        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-
-        primary = Ui.text(this, 17, R.color.on_accent);
-        primary.setGravity(Gravity.CENTER);
-        primary.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        primary.setOnClickListener(v -> {
-            if (showingMac) downloadAll();
-            else pickFiles();
-        });
-        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        wide.setMargins(dp(16), dp(8), dp(16), dp(12));
-        root.addView(primary, wide);
-
-        setContentView(root);
-        show(false);
+        return body;
     }
 
-    private TextView tab(String label, boolean mac) {
+    private void buildBottomBar(LinearLayout root) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(dp(16), dp(8), dp(16), dp(12));
+        bar.setBaselineAligned(false);
+        primary = Ui.button(this, "", R.color.on_accent, R.color.up);
+        primary.setTextSize(17);
+        primary.setOnClickListener(v -> {
+            if (showingMac) download();
+            else pickFiles();
+        });
+        bar.addView(primary, new LinearLayout.LayoutParams(0, dp(56), 1));
+        paste = Ui.button(this, "Send clipboard", R.color.up, R.color.up_fill);
+        paste.setOnClickListener(v -> sendClipboard());
+        LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(56));
+        side.setMarginStart(dp(8));
+        bar.addView(paste, side);
+        root.addView(bar);
+    }
+
+    private TextView tab(boolean mac) {
         TextView t = Ui.text(this, 15, R.color.ink);
-        t.setText(label);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> show(mac));
         return t;
     }
 
+    private TextView action(LinearLayout into, View.OnClickListener onClick) {
+        TextView t = Ui.text(this, 14, R.color.up);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), 0, dp(12), 0);
+        t.setOnClickListener(onClick);
+        into.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+        return t;
+    }
+
     private void show(boolean mac) {
         showingMac = mac;
+        selecting = false;
+        selected.clear();
         int accent = getColor(mac ? R.color.down : R.color.up);
         for (TextView t : new TextView[]{transfersTab, macTab}) {
-            boolean selected = (t == macTab) == mac;
-            t.setBackground(Ui.pill(this, selected ? getColor(mac ? R.color.down_fill : R.color.up_fill) : 0));
-            t.setTextColor(getColor(selected ? R.color.ink : R.color.muted));
+            boolean active = (t == macTab) == mac;
+            t.setBackground(Ui.pill(this, active ? getColor(mac ? R.color.down_fill : R.color.up_fill) : 0));
+            t.setTextColor(getColor(active ? R.color.ink : R.color.muted));
         }
         primary.setBackground(Ui.pill(this, accent));
-        summaryAction.setTextColor(accent);
+        firstAction.setTextColor(accent);
+        secondAction.setTextColor(accent);
         if (mac) refresh();
         render();
     }
 
     private void render() {
-        String address = Server.address(this);
-        connection.setText(address.isEmpty() ? "Looking for your Mac. Tap to type its address."
-                : connected ? "● Connected to " + address
-                : "○ Can't reach " + address + ". Tap to change.");
-        connection.setTextColor(getColor(connected ? R.color.down : R.color.muted));
+        renderConnection();
+        long active = TransferService.queue.stream().filter(t -> !t.finished()).count();
+        transfersTab.setText(active > 0 ? "Transfers (" + active + ")" : "Transfers");
+        macTab.setText("On Mac");
 
-        if (showingMac) {
-            long files = entries.stream().filter(e -> !e.folder).count();
-            summary.setText(folder.equals("/") ? "Shared folder" : Uri.decode(folder));
-            summaryAction.setText("Refresh");
-            primary.setText("Download all");
-            primary.setVisibility(files > 0 ? View.VISIBLE : View.GONE);
-            empty.setText(!macProblem.isEmpty() ? macProblem
-                    : "Nothing here yet. Put files in the shared folder on your Mac and they appear here.");
-        } else {
-            int done = 0, finished = 0;
-            long speed = 0;
-            for (Transfer t : TransferService.queue) {
-                if (t.state == Transfer.State.DONE) done++;
-                if (t.finished()) finished++;
-                speed += t.speed();
-            }
-            int total = TransferService.queue.size();
-            summary.setText(total == 0 ? "" : done + " of " + total + " done"
-                    + (speed > 0 ? ", " + Server.size(speed) + "/s" : ""));
-            summaryAction.setText(finished > 0 ? "Clear finished" : "");
-            primary.setText("Send files");
-            primary.setVisibility(View.VISIBLE);
-            empty.setText("Send files with the button below, or share them to dropx from any app.");
-        }
+        if (showingMac) renderMac();
+        else renderTransfers();
+        location.setVisibility(showingMac && connected ? View.VISIBLE : View.GONE);
+        filter.setVisibility(showingMac && (entries.size() >= FILTER_FROM || filter.length() > 0)
+                ? View.VISIBLE : View.GONE);
+        paste.setVisibility(showingMac ? View.GONE : View.VISIBLE);
         empty.setVisibility(adapter.getCount() == 0 ? View.VISIBLE : View.GONE);
         adapter.notifyDataSetChanged();
 
-        if (TransferService.busy()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        boolean busy = active > 0;
+        if (wasBusy && !busy) status.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        wasBusy = busy;
+        if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void renderConnection() {
+        String address = Server.address(this);
+        if (disconnected) {
+            status.setText("Disconnected");
+            where.setText(address.isEmpty() ? "Tap Connect to find your Mac" : "Tap Connect to reach " + address);
+        } else if (connected && locked) {
+            status.setText("Password needed");
+            where.setText("Tap Connect and enter it");
+        } else if (connected) {
+            status.setText("● Connected");
+            where.setText(free.isEmpty() ? address : address + ", " + free);
+        } else if (searching) {
+            status.setText("Looking for your Mac…");
+            where.setText("This can take a few seconds");
+        } else {
+            status.setText("○ Not connected");
+            where.setText(address.isEmpty() ? "Run dropx start on your Mac" : "No answer from " + address);
+        }
+        status.setTextColor(getColor(disconnected || !connected ? R.color.ink : locked ? R.color.fail : R.color.down));
+        retry.setVisibility(connected || searching || disconnected ? View.GONE : View.VISIBLE);
+        change.setText(connected && !locked && !disconnected ? "Change" : "Connect");
+    }
+
+    private void renderMac() {
+        String inside = folder.equals("/") ? "" : Uri.decode(folder.substring(0, folder.length() - 1));
+        String root = sharedFolder.isEmpty() ? "Shared folder" : sharedFolder;
+        location.setText(folder.equals("/") ? "Folder on Mac: " + root : "‹  " + root + inside);
+
+        long files = shown.stream().filter(e -> !e.folder).count();
+        long bytes = shown.stream().filter(e -> !e.folder).mapToLong(e -> e.size).sum();
+        if (selecting) {
+            long picked = selected.values().stream().mapToLong(e -> e.size).sum();
+            summary.setText(selected.size() + " selected" + (picked > 0 ? ", " + Server.size(picked) : ""));
+            firstAction.setText("Select all");
+            secondAction.setText("Cancel");
+            primary.setText("Download " + selected.size() + (selected.size() == 1 ? " item" : " items"));
+            primary.setVisibility(selected.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        } else {
+            summary.setText(files == 0 ? "" : files + (files == 1 ? " file, " : " files, ") + Server.size(bytes));
+            firstAction.setText(shown.size() > 1 ? "Sort: " + SORTS[sort()] : "");
+            secondAction.setText(shown.isEmpty() ? "" : "Select");
+            long fresh = freshFiles().size();
+            primary.setText(fresh > 0 && fresh < files ? "Download " + fresh + " new" : "Download all");
+            primary.setVisibility(shown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        }
+        empty.setText(disconnected ? "Disconnected. Tap Connect to see your Mac's files again."
+                : !problem.isEmpty() ? problem
+                : filter.length() > 0 ? "No file here matches that."
+                : "Nothing here yet. Put files in " + root + " on your Mac and they appear here.");
+    }
+
+    private void renderTransfers() {
+        int done = 0, finished = 0;
+        long speed = 0, remaining = 0;
+        for (Transfer t : TransferService.queue) {
+            if (t.state == Transfer.State.DONE) done++;
+            if (t.finished()) finished++;
+            else remaining += Math.max(0, t.size - t.done.get());
+            speed += t.speed();
+        }
+        int total = TransferService.queue.size();
+        String text = total == 0 ? "" : done + " of " + total + " done";
+        if (speed > 0) text += ", " + Server.size(speed) + "/s, " + duration(remaining / speed) + " left";
+        summary.setText(text);
+        firstAction.setText(total - finished > 1 ? "Cancel all" : "");
+        secondAction.setText(finished > 0 ? "Clear finished" : "");
+        primary.setText("Send files");
+        primary.setVisibility(View.VISIBLE);
+        empty.setText("Send files with the button below, or share photos, files and links to dropx from any app.");
     }
 
     private void bind(Row row, Transfer t) {
         int accent = getColor(t.upload ? R.color.up : R.color.down);
-        row.arrow.setText(t.upload ? "↑" : "↓");
-        row.arrow.setTextColor(accent);
+        row.kind(t.name, false);
+        row.tick(false);
         row.title.setText(t.name);
-        String size = Server.size(t.size);
-        String detail;
-        switch (t.state) {
-            case WAITING:
-                detail = "Waiting, " + size;
-                break;
-            case PREPARING:
-                detail = "Checking file, " + t.percent() + "%";
-                break;
-            case MOVING: {
-                detail = Server.size(t.done.get()) + " of " + size;
-                long speed = t.speed();
-                if (speed > 0) {
-                    detail += ", " + Server.size(speed) + "/s, " + duration((t.size - t.done.get()) / speed) + " left";
-                }
-                break;
-            }
-            case RETRYING:
-                detail = "Connection lost, retrying. " + t.percent() + "% kept";
-                break;
-            case DONE:
-                detail = (t.upload ? "Sent, " : "Saved to Downloads, ") + size;
-                break;
-            case FAILED:
-                detail = t.error + ". Tap to retry.";
-                break;
-            default:
-                detail = "Cancelled. Tap to retry.";
-        }
-        row.detail.setText(detail);
+        row.detail.setText((t.upload ? "↑ " : "↓ ") + describe(t));
         row.detail.setTextColor(getColor(t.state == Transfer.State.FAILED ? R.color.fail : R.color.muted));
         row.progress(t.finished() || t.state == Transfer.State.PREPARING ? 0 : t.percent(),
                 getColor(t.upload ? R.color.up_fill : R.color.down_fill));
@@ -345,17 +513,55 @@ public class MainActivity extends Activity {
             else tap(t);
             render();
         });
-        row.action.setFocusable(false);
+        row.action.setClickable(!done);
+    }
+
+    private String describe(Transfer t) {
+        String size = Server.size(t.size);
+        switch (t.state) {
+            case WAITING:
+                return "Waiting, " + size;
+            case PREPARING:
+                return "Checking file, " + t.percent() + "%";
+            case MOVING: {
+                String moving = Server.size(t.done.get()) + " of " + size;
+                long speed = t.speed();
+                return speed == 0 ? moving
+                        : moving + ", " + Server.size(speed) + "/s, " + duration((t.size - t.done.get()) / speed) + " left";
+            }
+            case RETRYING:
+                return "Connection lost, retrying. " + t.percent() + "% kept";
+            case DONE: {
+                long millis = Math.max(1, t.finishedAt - t.startedAt);
+                String took = millis < 1000 || t.size < 1 << 20 ? "" : " in " + duration(millis / 1000)
+                        + " (" + Server.size(t.size * 1000 / millis) + "/s)";
+                return (t.upload ? "Sent " : "Saved ") + size + took;
+            }
+            case FAILED:
+                return t.error + ". Tap to retry.";
+            default:
+                return "Cancelled. Tap to retry.";
+        }
     }
 
     private void bind(Row row, Entry e) {
-        row.arrow.setText(e.folder ? "▸" : "↓");
-        row.arrow.setTextColor(getColor(R.color.down));
+        row.kind(e.name, e.folder);
+        row.tick(selected.containsKey(e.path));
         row.title.setText(e.name);
-        row.detail.setText(e.folder ? "Folder" : Server.size(e.size));
+        String when = e.modified <= 0 ? "" : DateUtils.getRelativeTimeSpanString(
+                e.modified * 1000, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString();
+        String detail = e.folder ? "Folder" : Server.size(e.size) + (when.isEmpty() ? "" : ", " + when);
+        Transfer running = null;
+        for (Transfer t : TransferService.queue) {
+            if (!t.upload && !t.finished() && t.remote.equals(e.path)) running = t;
+        }
+        boolean saved = !e.folder && Saved.has(this, e);
+        row.detail.setText(Objects.nonNull(running) ? describe(running) : saved ? detail + ", on phone" : detail);
         row.detail.setTextColor(getColor(R.color.muted));
-        row.progress(0, 0);
-        row.action.setText("");
+        row.progress(Objects.nonNull(running) ? running.percent() : 0, getColor(R.color.down_fill));
+        row.action.setText(selecting ? "" : e.folder ? "›" : Objects.nonNull(running) ? "…" : saved ? "✓" : "↓");
+        row.action.setTextColor(getColor(R.color.down));
+        row.action.setContentDescription(null);
         row.action.setOnClickListener(null);
         row.action.setClickable(false);
     }
@@ -371,91 +577,297 @@ public class MainActivity extends Activity {
             t.reset();
             TransferService.wake(this);
         } else if (t.state == Transfer.State.DONE && !t.upload) {
+            view(t.uri);
+        }
+    }
+
+    private void tap(Entry e) {
+        if (selecting) {
+            if (Objects.isNull(selected.remove(e.path))) selected.put(e.path, e);
+        } else if (e.folder) {
+            open(e.path);
+        } else {
+            Uri copy = Saved.copyOf(this, e);
+            if (Objects.nonNull(copy)) view(copy);
+            else queue(e, "");
+        }
+    }
+
+    private void view(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, getContentResolver().getType(uri))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException e) {
+            toast("No app can open this file. It is in Downloads.");
+        }
+    }
+
+    private void share(Transfer t) {
+        if (t.upload || t.state != Transfer.State.DONE) return;
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                .setType(getContentResolver().getType(t.uri))
+                .putExtra(Intent.EXTRA_STREAM, t.uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), t.name));
+    }
+
+    private void open(String path) {
+        folder = path;
+        selecting = false;
+        selected.clear();
+        entries.clear();
+        shown.clear();
+        filter.setText("");
+        refresh();
+    }
+
+    private void up() {
+        open(folder.substring(0, folder.lastIndexOf('/', folder.length() - 2) + 1));
+    }
+
+    private void stopSelecting() {
+        selecting = false;
+        selected.clear();
+        render();
+    }
+
+    private void queue(Entry e, String dir) {
+        for (Transfer t : TransferService.queue) {
+            if (!t.upload && !t.finished() && t.remote.equals(e.path)) return;
+        }
+        Transfer t = Transfer.download(e.path, e.name, e.size);
+        t.dir = dir;
+        TransferService.queue.add(t);
+        TransferService.wake(this);
+    }
+
+    private List<Entry> freshFiles() {
+        List<Entry> fresh = new ArrayList<>();
+        for (Entry e : shown) {
+            if (!e.folder && !Saved.has(this, e)) fresh.add(e);
+        }
+        return fresh;
+    }
+
+    /** The bottom button on the Mac tab: the selection, or else whatever is not on the phone yet. */
+    private void download() {
+        List<Entry> wanted = new ArrayList<>(selected.values());
+        if (!selecting) {
+            List<Entry> fresh = freshFiles();
+            long files = shown.stream().filter(e -> !e.folder).count();
+            // "Download all" covers folders too; "Download N new" only sends the new files.
+            wanted = fresh.isEmpty() || fresh.size() == files ? new ArrayList<>(shown) : fresh;
+        }
+        for (Entry e : wanted) {
+            if (e.folder) downloadFolder(e);
+            else queue(e, "");
+        }
+        show(false);
+    }
+
+    private void downloadFolder(Entry top) {
+        Server server = Server.load(this);
+        int request = folderGeneration;
+        new Thread(() -> {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(t.uri, getContentResolver().getType(t.uri))
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-            } catch (ActivityNotFoundException e) {
-                toast("No app can open this file. It is in Downloads.");
+                collect(server, top.path, top.name, request);
+            } catch (IOException | JSONException e) {
+                main.post(() -> {
+                    if (request == folderGeneration) toast("Couldn't read the folder " + top.name);
+                });
             }
+        }).start();
+    }
+
+    private void collect(Server server, String path, String dir, int request) throws IOException, JSONException {
+        for (Entry e : MacFiles.list(server, path).entries) {
+            if (request != folderGeneration) return;
+            if (e.folder) collect(server, e.path, dir + "/" + e.name, request);
+            else main.post(() -> {
+                if (request == folderGeneration) queue(e, dir);
+            });
         }
     }
 
-    private void open(Entry e) {
-        if (e.folder) {
-            folder = e.path;
-            refresh();
-            return;
-        }
-        TransferService.queue.add(Transfer.download(e.path, e.name, e.size));
-        TransferService.wake(this);
-        show(false);
+    private int sort() {
+        return Server.prefs(this).getInt("sort", 0);
     }
 
-    private void downloadAll() {
+    private void arrange() {
+        String wanted = filter.getText().toString().toLowerCase(Locale.ROOT);
+        Comparator<Entry> order = sort() == 1 ? Comparator.comparing(e -> e.name.toLowerCase(Locale.ROOT))
+                : sort() == 2 ? Comparator.comparingLong(e -> -e.size)
+                : Comparator.comparingLong(e -> -e.modified);
+        shown.clear();
         for (Entry e : entries) {
-            if (!e.folder) TransferService.queue.add(Transfer.download(e.path, e.name, e.size));
+            if (e.name.toLowerCase(Locale.ROOT).contains(wanted)) shown.add(e);
         }
-        TransferService.wake(this);
-        show(false);
-    }
-
-    private void editConnection() {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(20), dp(8), dp(20), 0);
-        EditText address = field("Mac address, like 192.168.0.7:3923", InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(Server.address(this));
-        EditText password = field("Password, if the server has one", InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        password.setText(Server.prefs(this).getString("key", ""));
-        form.addView(address);
-        form.addView(password);
-        List<String> recent = Server.recentAddresses(this);
-        recent.remove(Server.address(this));
-        if (!recent.isEmpty()) {
-            TextView heading = Ui.text(this, 13, R.color.muted);
-            heading.setText("Recent");
-            heading.setPadding(0, dp(16), 0, 0);
-            form.addView(heading);
-        }
-        for (String a : recent) {
-            TextView choice = Ui.text(this, 16, R.color.up);
-            choice.setText(a);
-            choice.setGravity(Gravity.CENTER_VERTICAL);
-            choice.setOnClickListener(v -> address.setText(a));
-            form.addView(choice, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Connect to your Mac")
-                .setView(form)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Connect", (d, w) -> {
-                    Server.prefs(this).edit().putString("key", password.getText().toString()).apply();
-                    use(address.getText().toString());
-                })
-                .show();
-    }
-
-    private EditText field(String hint, int variation) {
-        EditText e = new EditText(this);
-        e.setHint(hint);
-        e.setSingleLine(true);
-        e.setTextSize(15);
-        e.setInputType(InputType.TYPE_CLASS_TEXT | variation);
-        return e;
+        shown.sort(Comparator.<Entry, Boolean>comparing(e -> !e.folder).thenComparing(order));
     }
 
     private void use(String address) {
         Server.saveAddress(this, address);
+        setDisconnected(false);
+        finder.stop();
+        searching = false;
+        connected = false;
+        sharedFolder = "";
+        refreshing = false;
+        // Whatever failed against the old address or password gets another go.
+        for (Transfer t : TransferService.queue) {
+            if (t.state == Transfer.State.FAILED) {
+                t.reset();
+                TransferService.wake(this);
+            }
+        }
+        open("/");
+        render();
+    }
+
+    /** Stops all traffic to the Mac until the user connects again or sends something. */
+    private void disconnect() {
+        setDisconnected(true);
+        for (Transfer t : TransferService.queue) t.cancel();
+        finder.stop();
+        searching = false;
+        connected = false;
+        locked = false;
+        refreshing = false;
+        generation++;
+        folderGeneration++;
+        sharedFolder = "";
+        problem = "";
+        free = "";
+        selecting = false;
+        selected.clear();
+        entries.clear();
+        shown.clear();
         folder = "/";
-        refresh();
+        filter.setText("");
+        render();
+    }
+
+    private void disconnect(boolean stopServer) {
+        if (!stopServer) {
+            disconnect();
+            return;
+        }
+        Server server = Server.load(this);
+        new Thread(() -> {
+            boolean stopped = server.isSet() && server.stop();
+            main.post(() -> {
+                if (!stopped) toast("Couldn't stop the Mac server");
+                disconnect();
+            });
+        }).start();
+    }
+
+    private void setDisconnected(boolean value) {
+        disconnected = value;
+        Server.setDisconnected(this, value);
+    }
+
+    /** Looks for the Mac by its announcement first, then by knocking on every address on this Wi-Fi. */
+    private void find() {
+        if (disconnected || searching) return;
+        searching = true;
+        searched = true;
+        int request = ++searchGeneration;
+        finder.start(address -> found(request, address), () -> new Thread(() -> {
+            String address = Scanner.find(PORT);
+            main.post(() -> found(request, address));
+        }).start());
+    }
+
+    private void found(int request, String address) {
+        if (request != searchGeneration || !searching) return;
+        searching = false;
+        if (Objects.nonNull(address) && !connected) use(address);
+        else render();
+    }
+
+    private void refresh() {
+        if (disconnected) return;
+        Server server = Server.load(this);
+        if (!server.isSet() || refreshing) return;
+        refreshing = true;
+        int request = ++generation;
+        String path = folder;
+        boolean wantsName = sharedFolder.isEmpty();
+        new Thread(() -> {
+            MacFiles.Listing listing = null;
+            String trouble = "";
+            boolean reached = true;
+            boolean refused = false;
+            try {
+                listing = MacFiles.list(server, path);
+            } catch (MacFiles.Refused e) {
+                trouble = e.getMessage();
+                refused = true;
+            } catch (IOException | JSONException | RuntimeException e) {
+                reached = false;
+                trouble = "Can't reach your Mac. It may have stopped after being idle: run dropx start. Both need the same Wi-Fi.";
+            }
+            String name = wantsName && Objects.nonNull(listing) ? MacFiles.sharedFolder(server) : "";
+            MacFiles.Listing result = listing;
+            String message = trouble;
+            boolean ok = reached;
+            boolean denied = refused;
+            main.post(() -> {
+                if (request != generation || disconnected) return;
+                refreshing = false;
+                if (!path.equals(folder)) {
+                    refresh();
+                    return;
+                }
+                connected = ok;
+                locked = denied;
+                problem = message;
+                if (!name.isEmpty()) sharedFolder = name;
+                entries.clear();
+                if (Objects.nonNull(result)) {
+                    entries.addAll(result.entries);
+                    free = result.free;
+                }
+                arrange();
+                if (!ok && !searched) find();
+                render();
+            });
+        }).start();
     }
 
     private void handleShare(Intent intent) {
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
         setIntent(new Intent(this, MainActivity.class));
-        send(TransferService.urisFrom(intent));
+        List<Uri> uris = TransferService.urisFrom(intent);
+        CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (!uris.isEmpty()) send(uris);
+        else if (Objects.nonNull(text)) sendText(text);
+    }
+
+    private void sendClipboard() {
+        ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+        CharSequence text = Objects.isNull(clip) || clip.getItemCount() == 0 ? null
+                : clip.getItemAt(0).coerceToText(this);
+        if (Objects.isNull(text) || text.length() == 0) toast("The clipboard is empty");
+        else sendText(text);
+    }
+
+    /** Text and links arrive on the Mac as a small .txt file. */
+    private void sendText(CharSequence text) {
+        String stamp = new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.ROOT).format(new Date());
+        File note = new File(getCacheDir(), "text " + stamp + ".txt");
+        try (OutputStream out = new FileOutputStream(note)) {
+            out.write(text.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            toast("Couldn't save that text");
+            return;
+        }
+        setDisconnected(false);
+        TransferService.queue.add(Transfer.upload(Uri.fromFile(note), note.getName(), note.length()));
+        TransferService.wake(this);
+        show(false);
     }
 
     private void pickFiles() {
@@ -476,6 +888,7 @@ public class MainActivity extends Activity {
 
     private void send(List<Uri> uris) {
         try {
+            if (!uris.isEmpty()) setDisconnected(false);
             TransferService.upload(this, uris);
             show(false);
         } catch (SecurityException e) {
@@ -483,66 +896,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void refresh() {
-        Server server = Server.load(this);
-        if (!server.isSet()) return;
-        String path = folder;
-        new Thread(() -> {
-            List<Entry> found = new ArrayList<>();
-            String problem = "";
-            boolean reached = false;
-            try {
-                HttpURLConnection c = server.open(path + "?ls");
-                try {
-                    int code = c.getResponseCode();
-                    reached = true;
-                    if (code != 200) {
-                        problem = code == 401 || code == 403 ? "Wrong password. Tap the line above to fix it."
-                                : "The Mac replied with error " + code + ".";
-                    } else {
-                        JSONObject listing = new JSONObject(Server.readBody(c));
-                        // copyparty answers 200 with an empty listing when the password is missing.
-                        if (!listing.getJSONArray("perms").toString().contains("\"read\"")) {
-                            problem = "Wrong password. Tap the line above to fix it.";
-                        }
-                        read(listing.getJSONArray("dirs"), path, true, found);
-                        read(listing.getJSONArray("files"), path, false, found);
-                    }
-                } finally {
-                    c.disconnect();
-                }
-            } catch (Exception e) {
-                problem = "Can't reach your Mac. Check that copyparty is running and both are on the same Wi-Fi.";
-            }
-            boolean ok = reached;
-            String message = problem;
-            main.post(() -> {
-                if (!path.equals(folder)) return;
-                connected = ok;
-                macProblem = message;
-                entries.clear();
-                entries.addAll(found);
-                render();
-            });
-        }).start();
-    }
-
-    private static void read(JSONArray items, String base, boolean folders, List<Entry> into) throws Exception {
-        Set<String> names = new HashSet<>();
-        for (int i = 0; i < items.length(); i++) {
-            names.add(Uri.decode(items.getJSONObject(i).getString("href").split("\\?")[0]));
-        }
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.getJSONObject(i);
-            String href = item.getString("href");
-            String name = Uri.decode(href.split("\\?")[0]).replaceAll("/$", "");
-            // Half-received uploads show up as the file plus a .PARTIAL twin.
-            if (name.startsWith(".") || name.endsWith(".PARTIAL")
-                    || names.contains(name + ".PARTIAL") || names.contains("." + name + ".PARTIAL")) {
-                continue;
-            }
-            into.add(new Entry(name, base + href, item.optLong("sz"), folders));
-        }
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
     }
 
     private int dp(int v) {

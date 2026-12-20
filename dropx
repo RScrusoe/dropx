@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""dropx: the Mac side of dropx. Runs the bundled copyparty for the dropx Android app."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SERVER = ROOT / "third_party" / "copyparty" / "copyparty-sfx.py"
+HOME = Path(os.environ.get("DROPX_HOME", Path.home() / ".dropx"))
+STATE = HOME / "state.json"
+CONFIG = HOME / "config.json"
+LOG = HOME / "server.log"
+APK_URL = "https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk"
+DEFAULT_PORT = 3923
+DEFAULT_IDLE_MINUTES = 10
+
+# The phone app polls these while it is merely open, so they do not count as use.
+POLL = re.compile(r"LOG: (OPTIONS|PROPFIND|HEAD) |LOG: GET\s+/(\S*\?ls|\.dropx/|favicon|\.cpr/)")
+REQUEST = re.compile(r"LOG: (GET|POST|PUT|DELETE|MOVE|COPY)\s+/")
+
+OVERVIEW = """\
+Send files between this Mac and an Android phone on the same Wi-Fi.
+
+common tasks:
+  dropx start                     share ~/Downloads/dropx (or the last folder used)
+  dropx start ~/Movies            share another folder
+  dropx start --password s3cret   require a password (for shared networks)
+  dropx start --idle 0            never shut down on its own
+  dropx status --json             is it running, where, which folder
+  dropx send a.pdf photos/        put files where the phone can fetch them
+  dropx send --clipboard          send this Mac's clipboard to the phone as a text file
+  dropx clip                      copy the newest text the phone sent to this Mac's clipboard
+  dropx open                      show the shared folder in Finder
+  dropx apk                       how to get the app onto the phone
+  dropx stop
+
+The server stops by itself after %d minutes without a transfer.
+Every command has its own help: dropx <command> --help
+""" % DEFAULT_IDLE_MINUTES
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def output(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def lan_address():
+    for interface in ("en0", "en1"):
+        ip = output("ipconfig", "getifaddr", interface).strip()
+        if ip:
+            return ip
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def command_of(pid):
+    return output("ps", "-o", "command=", "-p", str(pid))
+
+
+def running():
+    """The state of our server, or None. A reused process id does not count."""
+    state = read_json(STATE)
+    pid = state.get("pid")
+    return state if pid and "_serve" in command_of(pid) else None
+
+
+def shared_folder():
+    return Path(read_json(CONFIG).get("folder", Path.home() / "Downloads" / "dropx"))
+
+
+def tilde(path):
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
+
+
+def stop_server(port):
+    stopped = False
+    state = running()
+    if state:
+        os.kill(state["pid"], signal.SIGTERM)
+        stopped = True
+    # A copyparty started some other way (an older start.sh) would block the port.
+    for pid in output("lsof", "-t", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN").split():
+        if "copyparty" in command_of(pid):
+            os.kill(int(pid), signal.SIGTERM)
+            stopped = True
+    if stopped:
+        deadline = time.time() + 10
+        while time.time() < deadline and (listening(port) or running()):
+            time.sleep(0.2)
+    STATE.unlink(missing_ok=True)
+    return stopped
+
+
+def transferring(port):
+    """True while bytes are queued on a connection, e.g. a long download that logs nothing."""
+    for line in output("netstat", "-an", "-p", "tcp").splitlines():
+        f = line.split()
+        if len(f) >= 6 and f[5] == "ESTABLISHED" and f[3].endswith(".%d" % port):
+            if f[1] != "0" or f[2] != "0":
+                return True
+    return False
+
+
+def bytes_received(pid):
+    """Total bytes the process has read from the network, which is what a slow upload moves."""
+    for line in output("nettop", "-P", "-L", "1", "-x", "-J", "bytes_in", "-p", str(pid)).splitlines():
+        f = line.split(",")
+        if len(f) > 1 and f[1].isdigit():
+            return int(f[1])
+    return 0
+
+
+def serve(args):
+    """Runs copyparty as a child and stops it once nothing has been transferred for a while."""
+    folder = Path(args.folder)
+    info = HOME / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "info.json").write_text(json.dumps({"folder": tilde(folder), "idle": args.idle}))
+    ctl = HOME / "ctl"
+    ctl.mkdir(parents=True, exist_ok=True)
+    for leftover in ctl.iterdir():
+        if leftover.is_dir():
+            shutil.rmtree(leftover)
+        else:
+            leftover.unlink()
+    password = os.environ.get("DROPX_PASSWORD", "")
+    access = ",me" if password else ""
+    command = [sys.executable, "-u", str(SERVER), "-p", str(args.port),
+               "-v", "%s::rw%s" % (folder, access), "-v", "%s:.dropx:r%s" % (info, access),
+               "-v", "%s:.dropx-ctl:w%s" % (ctl, access),
+               "-e2dsa", "-z", "--name", "dropx"]
+    if password:
+        command += ["-a", "me:" + password]
+    child = subprocess.Popen(command + args.extra, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace")
+    stop = lambda *_: child.terminate()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    write_json(STATE, {"pid": os.getpid(), "port": args.port, "folder": str(folder), "idle": args.idle,
+                       "password": bool(password), "started": int(time.time())})
+    if args.idle and shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    last_used = [time.time()]
+
+    def watch():
+        received = 0
+        checked = time.time()
+        while child.poll() is None:
+            time.sleep(1)
+            # copyparty keeps its own .hist folder here; only the phone's file counts.
+            if any(not entry.name.startswith(".") for entry in ctl.iterdir()):
+                message = "stopped from the phone"
+                print("dropx: " + message, flush=True)
+                output("osascript", "-e",
+                       'display notification "Server %s. Run dropx start to share again." '
+                       'with title "dropx"' % message)
+                # Let copyparty answer the PUT that wrote the file before it goes away.
+                time.sleep(2)
+                child.terminate()
+                return
+            if not args.idle or time.time() - checked < 5:
+                continue
+            checked = time.time()
+            previous, received = received, bytes_received(child.pid)
+            # Polls from an open app add up to far less than this between two checks.
+            if received - previous > 100_000 or transferring(args.port):
+                last_used[0] = time.time()
+            elif time.time() - last_used[0] > args.idle * 60:
+                message = "stopped after %g minutes without a transfer" % args.idle
+                print("dropx: " + message, flush=True)
+                output("osascript", "-e",
+                       'display notification "Server %s. Run dropx start to share again." '
+                       'with title "dropx"' % message)
+                child.terminate()
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    for line in child.stdout:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if REQUEST.search(plain) and not POLL.search(plain):
+            last_used[0] = time.time()
+        sys.stdout.write(plain)
+        sys.stdout.flush()
+    child.wait()
+    if read_json(STATE).get("pid") == os.getpid():
+        STATE.unlink(missing_ok=True)
+
+
+def start(args):
+    folder = Path(args.folder).expanduser().resolve() if args.folder else shared_folder()
+    if folder.exists() and not folder.is_dir():
+        sys.exit("dropx: not a folder: %s" % folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    password = args.password or os.environ.get("DROPX_PASSWORD", "")
+    stop_server(args.port)
+    if listening(args.port):
+        sys.exit("dropx: port %d is used by another program. Try --port %d" % (args.port, args.port + 1))
+    write_json(CONFIG, {"folder": str(folder)})
+    environment = dict(os.environ, DROPX_PASSWORD=password)
+    command = [sys.executable, str(Path(__file__).resolve()), "_serve", str(folder),
+               "--port", str(args.port), "--idle", str(args.idle), "--", *args.extra]
+    banner = ["Shared folder: %s" % folder,
+              "Address:       %s:%d" % (lan_address(), args.port),
+              "Password:      %s" % ("on" if password else "off (anyone on this Wi-Fi can read and add files)"),
+              "Stops:         %s" % ("after %g idle minutes" % args.idle if args.idle else "only on dropx stop")]
+    if args.foreground:
+        print("\n".join(banner), flush=True)
+        os.execve(sys.executable, command, environment)
+    with open(LOG, "w") as log:
+        child = subprocess.Popen(command, env=environment, stdout=log, stderr=log,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.time() + 30
+    while time.time() < deadline and child.poll() is None and not listening(args.port):
+        time.sleep(0.3)
+    if child.poll() is not None or not listening(args.port):
+        sys.exit("dropx: the server did not start. Last lines of %s:\n%s"
+                 % (LOG, "".join(LOG.read_text(errors="replace").splitlines(True)[-15:])))
+    print("\n".join(banner))
+    print("The phone app normally finds this Mac by itself. If not, tap Connect and type the address.")
+
+
+def stop(args):
+    state = running()
+    port = state["port"] if state else args.port
+    print("Stopped." if stop_server(port) else "Nothing was running.")
+
+
+def status(args):
+    state = running()
+    folder = Path(state["folder"]) if state else shared_folder()
+    report = {"running": bool(state), "folder": str(folder), "log": str(LOG)}
+    if state:
+        report.update(address="%s:%d" % (lan_address(), state["port"]), password=state["password"],
+                      idle_minutes=state["idle"], pid=state["pid"])
+    if args.json:
+        print(json.dumps(report))
+    else:
+        for key, value in report.items():
+            print("%-13s %s" % (key, value))
+    sys.exit(0 if state else 1)
+
+
+def logs(args):
+    if not LOG.exists():
+        sys.exit("dropx: no log yet. Start the server with: dropx start")
+    os.execvp("tail", ["tail", "-n", str(args.lines)] + (["-f"] if args.follow else []) + [str(LOG)])
+
+
+def unused(path):
+    candidate, number = path, 2
+    while candidate.exists():
+        candidate = path.with_name("%s (%d)%s" % (path.stem, number, path.suffix))
+        number += 1
+    return candidate
+
+
+def send(args):
+    state = running()
+    folder = Path(state["folder"]) if state else shared_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    if args.clipboard:
+        target = unused(folder / time.strftime("clipboard %Y-%m-%d %H.%M.%S.txt"))
+        target.write_text(output("pbpaste"))
+        print(target)
+    elif not args.paths:
+        sys.exit("dropx: give one or more files, or --clipboard")
+    for name in args.paths:
+        source = Path(name).expanduser()
+        if not source.exists():
+            sys.exit("dropx: no such file: %s" % name)
+        target = unused(folder / source.resolve().name)
+        (shutil.copytree if source.is_dir() else shutil.copy2)(source, target)
+        print(target)
+    if not state:
+        print("The server is not running. Start it with: dropx start", file=sys.stderr)
+
+
+def clip(_args):
+    state = running()
+    folder = Path(state["folder"]) if state else shared_folder()
+    texts = sorted(folder.glob("text *.txt"), key=lambda p: p.stat().st_mtime)
+    if not texts:
+        sys.exit("dropx: the phone has not sent any text to %s yet" % folder)
+    subprocess.run(["pbcopy"], input=texts[-1].read_bytes(), check=True)
+    print("Copied to the clipboard: %s" % texts[-1].name)
+
+
+def open_folder(_args):
+    state = running()
+    folder = Path(state["folder"]) if state else shared_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["open", str(folder)], check=True)
+
+
+def apk(args):
+    if not args.install:
+        print("On the phone, open this link, then open the downloaded file:\n  %s\n"
+              "Or, with USB debugging on and adb installed: dropx apk --install" % APK_URL)
+        return
+    if not shutil.which("adb"):
+        sys.exit("dropx: adb is not installed. Open this link on the phone instead:\n  " + APK_URL)
+    target = HOME / "dropx.apk"
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    subprocess.run(["curl", "-fL", "-o", str(target), APK_URL], check=True)
+    subprocess.run(["adb", "install", "-r", str(target)], check=True)
+
+
+def install(_args):
+    link = Path.home() / ".local" / "bin" / "dropx"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        sys.exit("dropx: %s already exists and is not a link; leaving it alone" % link)
+    link.symlink_to(Path(__file__).resolve())
+    print("Linked %s" % link)
+    if str(link.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print('Add it to your PATH: echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.zshrc')
+
+
+def port_number(text):
+    value = int(text)
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("%s is not a port (1-65535)" % text)
+    return value
+
+
+def idle_minutes(text):
+    value = float(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("%s is not 0 or more minutes" % text)
+    return value
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="dropx", description=OVERVIEW,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = top.add_subparsers(dest="command", metavar="<command>")
+
+    def add(name, run, text):
+        p = commands.add_parser(name, help=text, description=text)
+        p.set_defaults(run=run)
+        return p
+
+    p = add("start", start, "Start sharing a folder in the background (restarts if already running).")
+    p.add_argument("folder", nargs="?", help="folder to share; default: the last one, else ~/Downloads/dropx")
+    p.add_argument("--password", help="require this password; also read from DROPX_PASSWORD")
+    p.add_argument("--idle", type=idle_minutes, default=DEFAULT_IDLE_MINUTES, metavar="MINUTES",
+                   help="stop after this long without a transfer; 0 disables (default: %(default)s)")
+    p.add_argument("--port", type=port_number, default=DEFAULT_PORT, help="default: %(default)s")
+    p.add_argument("--foreground", action="store_true", help="stay in this terminal and show the log")
+    add("stop", stop, "Stop sharing.").add_argument("--port", type=port_number, default=DEFAULT_PORT)
+    add("status", status, "Show whether it is running. Exit code 1 if not.").add_argument(
+        "--json", action="store_true", help="machine-readable output")
+    p = add("logs", logs, "Show the server log, including upload progress.")
+    p.add_argument("-f", "--follow", action="store_true")
+    p.add_argument("-n", "--lines", type=int, default=40)
+    p = add("send", send, "Copy files or folders into the shared folder, so the phone can download them.")
+    p.add_argument("paths", nargs="*")
+    p.add_argument("--clipboard", action="store_true", help="send the Mac's clipboard as a text file")
+    add("clip", clip, "Copy the newest text sent from the phone to the Mac's clipboard.")
+    add("open", open_folder, "Open the shared folder in Finder.")
+    add("apk", apk, "Get the Android app.").add_argument(
+        "--install", action="store_true", help="download and install over USB with adb")
+    add("install", install, "Make `dropx` runnable from anywhere (links it into ~/.local/bin).")
+    return top
+
+
+def main():
+    argv = sys.argv[1:]
+    # Anything after "--" goes straight to copyparty.
+    extra = []
+    if "--" in argv:
+        argv, extra = argv[:argv.index("--")], argv[argv.index("--") + 1:]
+    if argv[:1] == ["_serve"]:
+        p = argparse.ArgumentParser()
+        p.add_argument("folder")
+        p.add_argument("--port", type=int)
+        p.add_argument("--idle", type=float)
+        args = p.parse_args(argv[1:])
+        args.extra = extra
+        return serve(args)
+    top = parser()
+    args = top.parse_args(argv)
+    if not args.command:
+        return top.print_help()
+    args.extra = extra
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 
 import java.util.ArrayList;
@@ -28,14 +29,15 @@ import java.util.concurrent.Semaphore;
 /** Works through the queue with the app closed or the screen off. */
 public class TransferService extends Service {
     static final int CONNECTIONS = 6;
-    private static final int FILES_AT_ONCE = 3;
+    private static final int FILES_AT_ONCE = 6;
     private static final String ACTION_CANCEL = "dev.rs.dropx.CANCEL";
     private static final String CHANNEL = "transfers";
     private static final int ONGOING_ID = 1;
     private static final int DONE_ID = 2;
 
     static final List<Transfer> queue = new CopyOnWriteArrayList<>();
-    static final Semaphore slots = new Semaphore(CONNECTIONS);
+    // Fair, so a small file gets the next free connection instead of waiting out the big ones.
+    static final Semaphore slots = new Semaphore(CONNECTIONS, true);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationManager notifications;
@@ -66,7 +68,12 @@ public class TransferService extends Service {
 
     /** Starts the service for transfers already placed in the queue. */
     static void wake(Context context) {
-        context.startForegroundService(new Intent(context, TransferService.class));
+        try {
+            context.startForegroundService(new Intent(context, TransferService.class));
+        } catch (IllegalStateException e) {
+            // API 31+ refuses to start a foreground service from the background. The queue keeps
+            // its items; MainActivity wakes the service again when the app comes back.
+        }
     }
 
     static boolean busy() {
@@ -151,6 +158,7 @@ public class TransferService extends Service {
             if (t.state != Transfer.State.WAITING) continue;
             t.state = Transfer.State.PREPARING;
             running++;
+            t.startedAt = SystemClock.elapsedRealtime();
             new Thread(() -> {
                 transfer(t);
                 main.post(() -> {
@@ -175,6 +183,8 @@ public class TransferService extends Service {
                     : "Can't reach the Mac (" + e.getMessage() + ")";
             t.state = t.cancelled ? Transfer.State.CANCELLED : Transfer.State.FAILED;
         }
+        t.finishedAt = SystemClock.elapsedRealtime();
+        if (!t.upload && t.state == Transfer.State.DONE) Saved.remember(this, t);
     }
 
     private void finish() {

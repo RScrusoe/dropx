@@ -9,6 +9,12 @@
     <color name="down_fill">#CDEFE2</color>
     <color name="fail">#BF3128</color>
     <color name="on_accent">#FFFFFF</color>
+    <color name="kind_folder">#A66A00</color>
+    <color name="kind_image">#8A3FD1</color>
+    <color name="kind_video">#C2388A</color>
+    <color name="kind_audio">#C0461B</color>
+    <color name="kind_document">#1E6FD0</color>
+    <color name="kind_other">#646A73</color>
     <style name="Dropx" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
         <item name="android:colorAccent">@color/up</item>

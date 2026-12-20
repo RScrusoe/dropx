@@ -2,9 +2,75 @@
 
 Fast file transfer, both ways, between a Mac and an Android phone on the same Wi-Fi. Transfers keep running when the app is minimized or the screen is off, which mobile Chrome does not do reliably.
 
-- **Mac:** [copyparty](https://github.com/9001/copyparty), unmodified, bundled here and started by `start.sh`.
-- **Android:** a ~50 KB app with no libraries that speaks copyparty's own protocol: parallel, chunked, hash-verified and resumable uploads, and parallel resumable downloads.
+- **Mac:** one command, `dropx`, that runs a bundled, unmodified [copyparty](https://github.com/9001/copyparty).
+- **Android:** a small app with no libraries that speaks copyparty's own protocol: parallel, chunked, hash-verified and resumable uploads, and parallel resumable downloads.
 - **APK download:** https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk
+
+```bash
+git clone https://github.com/RScrusoe/dropx.git ~/dropx
+~/dropx/dropx start            # shares ~/Downloads/dropx and prints the address
+```
+
+Install the APK on the phone, open it, and it finds the Mac.
+
+## Mac commands
+
+`dropx` is a single Python file with no packages to install. `dropx --help` and `dropx <command> --help` describe everything below.
+
+| Command | What it does |
+|---|---|
+| `dropx start [folder]` | Share a folder, in the background. Restarts the server if one is running. |
+| `dropx stop [--port PORT]` | Stop sharing. |
+| `dropx status [--json]` | Running or not, address, folder. Exit code 0 if running, 1 if not. |
+| `dropx logs [-f] [-n LINES]` | Server log, including upload progress. |
+| `dropx send FILE...` | Copy files or folders into the shared folder, for the phone to download. Never overwrites. |
+| `dropx send --clipboard` | Put the Mac's clipboard in the shared folder as a text file. |
+| `dropx clip` | Copy the newest text the phone sent to the Mac's clipboard. |
+| `dropx open` | Open the shared folder in Finder. |
+| `dropx apk [--install]` | Show the APK link, or download and install it over USB with `adb`. |
+| `dropx install` | Link `dropx` into `~/.local/bin` so it runs from anywhere. |
+
+### Options of `dropx start`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `folder` | the last one used, else `~/Downloads/dropx` | Folder to share. Created if missing. The app shows its path in the **On Mac** tab. |
+| `--password PASSWORD` | none | Require a password to see, add or fetch files. `DROPX_PASSWORD` works too and keeps the password out of the `dropx` command's arguments (copyparty's own process still shows it). |
+| `--idle MINUTES` | `10` | Stop the server after this long without a transfer. `0` never stops it. |
+| `--port PORT` | `3923` | Port to listen on. The app looks for 3923 when searching. |
+| `--foreground` | off | Stay in the terminal and show the log. Ctrl+C stops it. |
+| `-- ARGS...` | none | Everything after `--` is passed to copyparty. |
+
+```bash
+dropx start ~/Movies --idle 30
+DROPX_PASSWORD='choose-one' dropx start
+```
+
+`./start.sh [folder]` is the same as `dropx start --foreground [folder]`.
+
+The Mac keeps its settings and log in `~/.dropx` (change with `DROPX_HOME`). The password is not saved.
+
+### Idle shutdown
+
+A running file server is an open door, so it closes itself. After 10 minutes (`--idle`) without an upload or download, the server stops and macOS shows a notification. Having the app open and browsing folders does not keep it alive. A transfer in progress does, however long it takes. While the server runs, the Mac is kept from idle sleep (not with `--idle 0`).
+
+Run `dropx start` again when you need it. Unfinished transfers on the phone resume.
+
+## The app
+
+The top of the screen shows **Connected**, **Not connected** or **Password needed**, with a button to retry, connect or change the Mac.
+
+- **Connect:** the app finds the Mac by itself. If it cannot, tap **Connect**, then **Find my Mac automatically**, or type the address that `dropx start` printed, and the password if you set one. Recent addresses are remembered.
+- **Disconnect:** in the Connect sheet, **Disconnect** stops talking to the Mac until you connect again or send a file; **Disconnect and stop the Mac server** also shuts the server down.
+- **Phone to Mac:** tap **Send files** or **Send clipboard**, or use **Share → dropx** in any app (photos, files, links, text).
+- **Mac to phone:** open **On Mac** and tap a file. Tap folders to go into them. **Download all** takes the whole folder, subfolders included.
+- **Multi-select:** long-press a file or folder, or tap **Select**, then download the selection.
+- **Find files:** search the current folder, and sort by newest, name or size.
+- **Transfers:** progress, speed and time left for each file, with cancel and retry. Tap a finished download to open it; long-press to share it.
+- **Downloads** land in the phone's `Downloads` folder, keeping the Mac's folder structure. A ✓ marks files you already have.
+- **Interruptions:** transfers retry and resume after a Wi-Fi drop or a server restart.
+
+Any browser can also open the address, which shows copyparty's web interface.
 
 ## Setup runbook (for AI agents)
 
@@ -26,33 +92,24 @@ git clone https://github.com/RScrusoe/dropx.git ~/dropx
 
 If `~/dropx` already exists, run `git -C ~/dropx pull` instead.
 
-### 3. Start the server in the background
+### 3. Start the server
+
+Ask the user which folder to share if they have not said. The default is `~/Downloads/dropx`.
 
 ```bash
-nohup ~/dropx/start.sh > ~/dropx/server.log 2>&1 &
-sleep 8 && cat ~/dropx/server.log
+~/dropx/dropx start                 # or: ~/dropx/dropx start /path/to/folder
+~/dropx/dropx status --json
 ```
 
-The log lists addresses such as `http://192.168.1.5:3923/`. The one marked `en0` is normally the Wi-Fi one. It serves `~/Downloads/dropx`.
+`start` returns as soon as the server is listening. `status --json` gives `running`, `address` and `folder`. **Always tell the user the address**, even though the app normally finds the Mac by itself. Also tell them it stops after 10 idle minutes.
 
-Verify with `curl -s 'http://127.0.0.1:3923/?ls'`, which returns JSON with `dirs` and `files`.
-
-**Tell the user the address from the log, always**, even though the app normally finds the Mac by itself.
-
-To share a different folder: `~/dropx/start.sh /path/to/folder`.
-
-#### On a shared or public network, use a password
-
-Start copyparty directly instead of `start.sh`, and give the user the password:
+On a shared, office or public network, set a password and tell the user what it is:
 
 ```bash
-mkdir -p ~/Downloads/dropx
-nohup python3 ~/dropx/third_party/copyparty/copyparty-sfx.py -p 3923 \
-  -a me:CHOOSE-A-PASSWORD -v "$HOME/Downloads/dropx::rw,me" \
-  -e2dsa -z --name dropx > ~/dropx/server.log 2>&1 &
+DROPX_PASSWORD='choose-one' ~/dropx/dropx start
 ```
 
-`curl` calls then need `-H 'PW: <password>'`.
+Verify with `curl -s 'http://127.0.0.1:3923/?ls'`, which returns JSON with `dirs` and `files` (add `-H 'PW: <password>'` if you set one).
 
 ### 4. Install the app (user action)
 
@@ -61,59 +118,32 @@ Tell the user:
 > 1. On your phone, open this link: https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk
 > 2. Open the downloaded file. If Android asks, allow your browser to install unknown apps. If Play Protect warns about an unknown developer, choose to install anyway.
 > 3. Connect the phone to the same Wi-Fi as the Mac, then open **dropx** and allow notifications.
-> 4. Wait a few seconds for the line at the top to say **Connected**. If it does not, tap that line, type the address I gave you (and the password, if any) and tap **Connect**.
+> 4. Wait a few seconds for the top to say **Connected**. If it does not, tap **Connect**, type the address I gave you (and the password, if any) and tap **Connect**.
 
-Alternative, only if `adb` is installed and the phone has USB debugging on:
-
-```bash
-curl -fLO https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk
-adb install -r dropx.apk
-```
-
-Android 10 or newer is required.
+If `adb` is installed and the phone has USB debugging on, `~/dropx/dropx apk --install` does steps 1 and 2. Android 10 or newer is required.
 
 ### 5. Confirm both directions
 
-Phone to Mac: ask the user to share a photo to **dropx** from their gallery, then check:
+Phone to Mac: ask the user to share a photo to **dropx** from their gallery, then list the shared folder (`folder` in `status --json`).
 
-```bash
-ls -l ~/Downloads/dropx
-```
-
-Mac to phone: copy any file into `~/Downloads/dropx`, then ask the user to open the **On Mac** tab and tap the file. It lands in the phone's `Downloads` folder.
+Mac to phone: run `~/dropx/dropx send /path/to/a/file`, then ask the user to open the **On Mac** tab and tap it.
 
 ### 6. Tell the user how to stop it
 
-```bash
-pkill -f copyparty-sfx.py
-```
+`~/dropx/dropx stop`, or leave it: it stops by itself when idle. Offer `~/dropx/dropx install` so they can type just `dropx`.
 
-### Troubleshooting
+## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| App keeps looking for the Mac | Tap the top line and type the address from the log. Office, hotel and guest Wi-Fi often block discovery. |
-| "Can't reach" after typing the address | Check both devices are on the same Wi-Fi. Allow Python in System Settings → Network → Firewall. Open `http://<address>` in the phone's browser to test. |
-| Still unreachable | Turn off the VPN on the phone and Mac. Some Wi-Fi networks isolate devices from each other; use a home network or the phone's hotspot. |
-| `port 3923 is busy` or `Address already in use` | A server is already running. Run `pkill -f copyparty-sfx.py` and start again. |
-| "Wrong password" | The password in the app does not match the one given to `-a me:...`. |
-| Slow transfers | Keep the app on screen for a large transfer, use 5 GHz Wi-Fi, and stay near the router. |
+| App says Not connected | The server may have stopped when idle. Run `dropx status`, then `dropx start`. |
+| App keeps looking for the Mac | Tap **Connect** and type the address. Office, hotel and guest Wi-Fi often block discovery. |
+| Still unreachable | Same Wi-Fi on both? Allow Python in System Settings → Network → Firewall. Turn off VPNs. Some networks isolate devices; use a home network or the phone's hotspot. |
+| `port 3923 is used by another program` | `dropx start --port 3924`, then type the address in the app. |
+| Password needed / Wrong password | Tap **Connect** and enter the password given to `dropx start`. |
+| Server did not start | `dropx logs` |
+| Slow transfers | Use 5 GHz Wi-Fi and stay near the router. |
 | Install fails over an older copy | The APK was signed with a different key. Uninstall dropx, then install again. |
-
-## Manual use
-
-```bash
-./start.sh                   # shares ~/Downloads/dropx on port 3923
-./start.sh ~/Desktop/share   # shares another folder
-```
-
-Extra arguments after the folder are passed to copyparty.
-
-- **Phone to Mac:** tap **Send files**, or **Share → dropx** from any app. Each file shows its progress, speed and state in the **Transfers** tab, and can be cancelled or retried.
-- **Mac to phone:** put files in the shared folder, open **On Mac**, then tap a file or **Download all**.
-- **Interruptions:** transfers retry and resume after a Wi-Fi drop or a server restart.
-- **Addresses:** the app finds the Mac through mDNS. You can also type the address, and recent ones are remembered.
-- **Browser:** open the address on any device to use copyparty's web interface.
 
 ## Build from source
 
@@ -129,7 +159,7 @@ The release APK is signed with the builder's local debug key, so a self-built AP
 
 ## Security
 
-Plain HTTP with no encryption, intended for a trusted home network. With `start.sh`, anyone on the network can read and add files in the shared folder; use a password (above) if that matters.
+Plain HTTP with no encryption, meant for a trusted home network. Without a password, anyone on the network can read and add files in the shared folder while the server runs. Use `--password` if that matters, and do not share your home folder. A password is sent unencrypted too, and is visible in the Mac's process list.
 
 ## Credits
 

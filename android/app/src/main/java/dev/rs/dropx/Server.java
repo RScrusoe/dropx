@@ -11,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 final class Server {
     final String base;
@@ -49,6 +50,15 @@ final class Server {
         prefs(c).edit().putString("address", address).putString("recents", String.join("\n", recent)).apply();
     }
 
+    /** True while the app should keep quiet: the user disconnected and has not connected or sent since. */
+    static boolean disconnected(Context c) {
+        return prefs(c).getBoolean("disconnected", false);
+    }
+
+    static void setDisconnected(Context c, boolean disconnected) {
+        prefs(c).edit().putBoolean("disconnected", disconnected).apply();
+    }
+
     static Server load(Context c) {
         SharedPreferences p = prefs(c);
         String url = p.getString("address", "").trim();
@@ -68,6 +78,24 @@ final class Server {
         c.setReadTimeout(60000);
         if (!key.isEmpty()) c.setRequestProperty("PW", key);
         return c;
+    }
+
+    /** Asks the Mac server to stop. Best-effort with short timeouts; true if it answered. */
+    boolean stop() {
+        HttpURLConnection c = null;
+        try {
+            c = open("/.dropx-ctl/stop");
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(3000);
+            c.setRequestMethod("PUT");
+            c.setDoOutput(true);
+            c.getOutputStream().close();
+            return c.getResponseCode() < 400;
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (Objects.nonNull(c)) c.disconnect();
+        }
     }
 
     static String readBody(HttpURLConnection c) throws IOException {

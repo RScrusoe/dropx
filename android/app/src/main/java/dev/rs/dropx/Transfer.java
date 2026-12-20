@@ -22,6 +22,9 @@ final class Transfer {
     volatile State state = State.WAITING;
     volatile String error = "";
     volatile boolean cancelled;
+    /** Folder below Downloads for a download that came as part of a folder; empty otherwise. */
+    volatile String dir = "";
+    volatile long startedAt, finishedAt;
     final AtomicLong done = new AtomicLong();
     final Set<HttpURLConnection> connections = ConcurrentHashMap.newKeySet();
 

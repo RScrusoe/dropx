@@ -39,7 +39,7 @@ final class Download {
 
     static void run(Context context, Transfer t) throws Exception {
         ContentResolver resolver = context.getContentResolver();
-        Uri target = create(resolver, t.name);
+        Uri target = create(resolver, t.name, t.dir);
         boolean complete = false;
         try {
             try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(target, "rw");
@@ -57,13 +57,14 @@ final class Download {
         }
     }
 
-    private static Uri create(ContentResolver resolver, String name) throws Fatal {
+    private static Uri create(ContentResolver resolver, String name, String dir) throws Fatal {
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, name);
         values.put(MediaStore.Downloads.MIME_TYPE, Objects.isNull(type) ? "application/octet-stream" : type);
-        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        values.put(MediaStore.Downloads.RELATIVE_PATH,
+                dir.isEmpty() ? Environment.DIRECTORY_DOWNLOADS : Environment.DIRECTORY_DOWNLOADS + "/" + dir);
         values.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (Objects.isNull(uri)) throw new Fatal("Can't create the file on this phone");

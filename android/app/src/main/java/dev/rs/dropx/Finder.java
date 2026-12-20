@@ -93,7 +93,7 @@ final class Finder {
     private static String ipv4(NsdServiceInfo info) {
         List<InetAddress> addresses = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 ? info.getHostAddresses()
-                : Objects.isNull(info.getHost()) ? Collections.emptyList() : List.of(info.getHost());
+                : Objects.isNull(info.getHost()) ? Collections.emptyList() : Collections.singletonList(info.getHost());
         for (InetAddress a : addresses) {
             if (a instanceof Inet4Address) return a.getHostAddress();
         }
