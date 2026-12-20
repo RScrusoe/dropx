@@ -1,0 +1,18 @@
+<resources>
+    <color name="paper">#0E1116</color>
+    <color name="ink">#EDEFF3</color>
+    <color name="muted">#9BA1AC</color>
+    <color name="rule">#262B33</color>
+    <color name="up">#8FA2FF</color>
+    <color name="up_fill">#222E66</color>
+    <color name="down">#55D3A8</color>
+    <color name="down_fill">#10463A</color>
+    <color name="fail">#FF8A80</color>
+    <color name="on_accent">#0E1116</color>
+    <style name="Dropx" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorAccent">@color/up</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+    </style>
+</resources>

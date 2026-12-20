@@ -28,12 +28,12 @@ final class Server {
     private static final int MAX_RECENT = 5;
 
     static String address(Context c) {
-        return prefs(c).getString("url", "");
+        return prefs(c).getString("address", "");
     }
 
     static List<String> recentAddresses(Context c) {
         List<String> recent = new ArrayList<>();
-        for (String a : prefs(c).getString("recent", "").split("\n")) {
+        for (String a : prefs(c).getString("recents", "").split("\n")) {
             if (!a.isEmpty()) recent.add(a);
         }
         return recent;
@@ -46,15 +46,15 @@ final class Server {
         recent.remove(address);
         recent.add(0, address);
         while (recent.size() > MAX_RECENT) recent.remove(recent.size() - 1);
-        prefs(c).edit().putString("url", address).putString("recent", String.join("\n", recent)).apply();
+        prefs(c).edit().putString("address", address).putString("recents", String.join("\n", recent)).apply();
     }
 
     static Server load(Context c) {
         SharedPreferences p = prefs(c);
-        String url = p.getString("url", "").trim();
+        String url = p.getString("address", "").trim();
         while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
         if (!url.isEmpty() && !url.contains("://")) url = "http://" + url;
-        if (!url.isEmpty() && Uri.parse(url).getPort() < 0) url = url + ":8765";
+        if (!url.isEmpty() && Uri.parse(url).getPort() < 0) url = url + ":3923";
         return new Server(url, p.getString("key", "").trim());
     }
 
@@ -62,16 +62,11 @@ final class Server {
         return !base.isEmpty();
     }
 
-    String fileUrl(String name) {
-        return base + "/f/" + Uri.encode(name);
-    }
-
-    HttpURLConnection open(String pathAndQuery, String method) throws IOException {
+    HttpURLConnection open(String pathAndQuery) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(base + pathAndQuery).openConnection();
-        c.setRequestMethod(method);
         c.setConnectTimeout(8000);
         c.setReadTimeout(60000);
-        if (!key.isEmpty()) c.setRequestProperty("X-Key", key);
+        if (!key.isEmpty()) c.setRequestProperty("PW", key);
         return c;
     }
 

@@ -13,13 +13,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-/** Finds the Mac server through the Bonjour record that dropx.py announces. */
+/** Finds the Mac server through the Bonjour record that copyparty announces (run with -z). */
 final class Finder {
     interface Callback {
         void found(String address);
     }
 
-    private static final String SERVICE_TYPE = "_dropx._tcp";
+    private static final String SERVICE_TYPE = "_webdav._tcp";
     private static final long SEARCH_MS = 10_000;
 
     private final NsdManager nsd;
@@ -35,7 +35,8 @@ final class Finder {
         NsdManager.DiscoveryListener l = new NsdManager.DiscoveryListener() {
             @Override
             public void onServiceFound(NsdServiceInfo info) {
-                resolve(info, this, callback);
+                // copyparty names its records "<server name>-c-<protocol>".
+                if (info.getServiceName().endsWith("-c-webdav")) resolve(info, this, callback);
             }
 
             @Override

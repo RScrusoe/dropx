@@ -9,7 +9,7 @@
     <application
         android:label="Dropx"
         android:icon="@drawable/ic_launcher"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight"
+        android:theme="@style/Dropx"
         android:usesCleartextTraffic="true"
         android:allowBackup="false">
 
@@ -26,7 +26,7 @@
             </intent-filter>
         </activity>
 
-        <service android:name=".UploadService" android:exported="false"
+        <service android:name=".TransferService" android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

@@ -1,9 +1,9 @@
 # dropx
 
-Send files between a Mac and an Android phone on the same Wi-Fi. Uploads keep running when the app is minimized or the screen is off, which mobile Chrome does not do reliably.
+Fast file transfer, both ways, between a Mac and an Android phone on the same Wi-Fi. Transfers keep running when the app is minimized or the screen is off, which mobile Chrome does not do reliably.
 
-- **Mac:** `server/dropx.py`, one Python file, standard library only.
-- **Android:** a 32 KB app with no libraries.
+- **Mac:** [copyparty](https://github.com/9001/copyparty), unmodified, bundled here and started by `start.sh`.
+- **Android:** a ~50 KB app with no libraries that speaks copyparty's own protocol: parallel, chunked, hash-verified and resumable uploads, and parallel resumable downloads.
 - **APK download:** https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk
 
 ## Setup runbook (for AI agents)
@@ -29,23 +29,30 @@ If `~/dropx` already exists, run `git -C ~/dropx pull` instead.
 ### 3. Start the server in the background
 
 ```bash
-nohup python3 ~/dropx/server/dropx.py > ~/dropx/server.log 2>&1 &
-sleep 2 && cat ~/dropx/server.log
+nohup ~/dropx/start.sh > ~/dropx/server.log 2>&1 &
+sleep 8 && cat ~/dropx/server.log
 ```
 
-Expected output:
+The log lists addresses such as `http://192.168.1.5:3923/`. The one marked `en0` is normally the Wi-Fi one. It serves `~/Downloads/dropx`.
 
-```
-The app finds this Mac automatically. If it does not, type this in the app:
-    192.168.1.5:8765
-Folder: /Users/<name>/Downloads/dropx
-```
-
-Verify with `curl -s http://127.0.0.1:8765/api/ls`, which returns a JSON array.
+Verify with `curl -s 'http://127.0.0.1:3923/?ls'`, which returns JSON with `dirs` and `files`.
 
 **Tell the user the address from the log, always**, even though the app normally finds the Mac by itself.
 
-On a shared or public network, add `--key <random secret>` to the command and give the user the secret. Every `curl` call then needs `-H 'X-Key: <secret>'`.
+To share a different folder: `~/dropx/start.sh /path/to/folder`.
+
+#### On a shared or public network, use a password
+
+Start copyparty directly instead of `start.sh`, and give the user the password:
+
+```bash
+mkdir -p ~/Downloads/dropx
+nohup python3 ~/dropx/third_party/copyparty/copyparty-sfx.py -p 3923 \
+  -a me:CHOOSE-A-PASSWORD -v "$HOME/Downloads/dropx::rw,me" \
+  -e2dsa -z --name dropx > ~/dropx/server.log 2>&1 &
+```
+
+`curl` calls then need `-H 'PW: <password>'`.
 
 ### 4. Install the app (user action)
 
@@ -53,8 +60,8 @@ Tell the user:
 
 > 1. On your phone, open this link: https://github.com/RScrusoe/dropx/releases/latest/download/dropx.apk
 > 2. Open the downloaded file. If Android asks, allow your browser to install unknown apps. If Play Protect warns about an unknown developer, choose to install anyway.
-> 3. Connect the phone to the same Wi-Fi as the Mac, then open **Dropx** and allow notifications.
-> 4. Wait a few seconds. The address fills in by itself. If it does not, type the address I gave you and tap **Save**.
+> 3. Connect the phone to the same Wi-Fi as the Mac, then open **dropx** and allow notifications.
+> 4. Wait a few seconds for the line at the top to say **Connected**. If it does not, tap that line, type the address I gave you (and the password, if any) and tap **Connect**.
 
 Alternative, only if `adb` is installed and the phone has USB debugging on:
 
@@ -65,44 +72,48 @@ adb install -r dropx.apk
 
 Android 10 or newer is required.
 
-### 5. Confirm it works
+### 5. Confirm both directions
 
-Ask the user to share a photo to **Dropx** from their gallery, then check:
+Phone to Mac: ask the user to share a photo to **dropx** from their gallery, then check:
 
 ```bash
 ls -l ~/Downloads/dropx
 ```
 
-For the other direction, copy any file into `~/Downloads/dropx` and ask the user to tap **Refresh** and then tap the file. It lands in the phone's `Downloads` folder.
+Mac to phone: copy any file into `~/Downloads/dropx`, then ask the user to open the **On Mac** tab and tap the file. It lands in the phone's `Downloads` folder.
 
 ### 6. Tell the user how to stop it
 
 ```bash
-pkill -f dropx.py
+pkill -f copyparty-sfx.py
 ```
 
 ### Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| App says "Mac not found automatically" | Type the address from the log. Office, hotel and guest Wi-Fi often block discovery. |
-| App says "offline" after typing the address | Check both devices are on the same Wi-Fi. Allow Python in System Settings → Network → Firewall. Open `http://<address>` in the phone's browser to test. |
+| App keeps looking for the Mac | Tap the top line and type the address from the log. Office, hotel and guest Wi-Fi often block discovery. |
+| "Can't reach" after typing the address | Check both devices are on the same Wi-Fi. Allow Python in System Settings → Network → Firewall. Open `http://<address>` in the phone's browser to test. |
 | Still unreachable | Turn off the VPN on the phone and Mac. Some Wi-Fi networks isolate devices from each other; use a home network or the phone's hotspot. |
-| `Address already in use` | A server is already running. Run `pkill -f dropx.py`, or add `--port 8766` and include the port in the app. |
-| HTTP 401 | The key in the app does not match `--key`. |
-| Install fails over an older copy | The APK was signed with a different key. Uninstall Dropx, then install again. |
+| `port 3923 is busy` or `Address already in use` | A server is already running. Run `pkill -f copyparty-sfx.py` and start again. |
+| "Wrong password" | The password in the app does not match the one given to `-a me:...`. |
+| Slow transfers | Keep the app on screen for a large transfer, use 5 GHz Wi-Fi, and stay near the router. |
+| Install fails over an older copy | The APK was signed with a different key. Uninstall dropx, then install again. |
 
 ## Manual use
 
 ```bash
-python3 server/dropx.py                      # serves ~/Downloads/dropx on port 8765
-python3 server/dropx.py --dir ~/Desktop/x --key mysecret
+./start.sh                   # shares ~/Downloads/dropx on port 3923
+./start.sh ~/Desktop/share   # shares another folder
 ```
 
-- **Phone to Mac:** tap **Send files**, or **Share → Dropx** from any app. The notification shows progress and has a Cancel button. Uploads resume after a Wi-Fi drop.
-- **Mac to phone:** put files in the served folder, tap **Refresh**, then tap a file.
-- **Addresses:** the app finds the Mac through Bonjour each time it opens. You can also type the address, and the last 5 appear as buttons.
-- **Browser:** open the address on any device to list and download files.
+Extra arguments after the folder are passed to copyparty.
+
+- **Phone to Mac:** tap **Send files**, or **Share → dropx** from any app. Each file shows its progress, speed and state in the **Transfers** tab, and can be cancelled or retried.
+- **Mac to phone:** put files in the shared folder, open **On Mac**, then tap a file or **Download all**.
+- **Interruptions:** transfers retry and resume after a Wi-Fi drop or a server restart.
+- **Addresses:** the app finds the Mac through mDNS. You can also type the address, and recent ones are remembered.
+- **Browser:** open the address on any device to use copyparty's web interface.
 
 ## Build from source
 
@@ -118,11 +129,11 @@ The release APK is signed with the builder's local debug key, so a self-built AP
 
 ## Security
 
-Plain HTTP with no encryption, intended for a trusted home network. Without `--key`, anyone on the network can read and add files in the served folder.
+Plain HTTP with no encryption, intended for a trusted home network. With `start.sh`, anyone on the network can read and add files in the shared folder; use a password (above) if that matters.
 
 ## Credits
 
-dropx is inspired by **[copyparty](https://github.com/9001/copyparty)** by ed (`9001`), a far more capable file server. `server/dropx.py` and the app are a separate, much smaller implementation. An unmodified copy of copyparty (MIT) is bundled in [third_party/copyparty](third_party/copyparty) as an optional browser-based server. The dropx app does not work with it.
+All the server-side work is done by **[copyparty](https://github.com/9001/copyparty)** by ed (`9001`), MIT licensed. An unmodified copy of v1.20.29 is bundled in [third_party/copyparty](third_party/copyparty) with its license. The app's upload protocol (up2k) is copyparty's design. dropx is not affiliated with the copyparty project.
 
 ## License
 

@@ -2,3 +2,4 @@
 *.apk
 __pycache__/
 *.part
+server.log
