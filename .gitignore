@@ -1,0 +1,4 @@
+.DS_Store
+*.apk
+__pycache__/
+*.part

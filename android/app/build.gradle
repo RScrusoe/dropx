@@ -1,0 +1,26 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "dev.rs.dropx"
+    compileSdk 35
+    defaultConfig {
+        applicationId "dev.rs.dropx"
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt")
+            // Personal sideload only: reuse the local debug key so no keystore setup is needed.
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
