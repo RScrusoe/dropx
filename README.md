@@ -13,6 +13,19 @@ git clone https://github.com/RScrusoe/dropx.git ~/dropx
 
 Install the APK on the phone, open it, and it finds the Mac.
 
+## Mac desktop app (Rust)
+
+A native macOS app and the same `dropx` command, written in Rust on the Rune UI framework, live in [desktop/](desktop/). copyparty and the APK are embedded in the binary, so it is standalone apart from `python3` (copyparty runs on it).
+
+```bash
+cd desktop
+./scripts/bootstrap.sh   # first time: checks tools, prepares Rune, builds release
+./scripts/run.sh         # build and open the app
+./scripts/install.sh     # install to ~/.local/bin (+ --app for Dropx.app)
+```
+
+`./target/release/dropx` opens the app, and `dropx start|stop|status|send|clip|qr|history|...` works in a terminal. The Python `dropx` script below still works too; see [desktop/README.md](desktop/README.md) for the full runbook (build, install, package, CLI, troubleshooting).
+
 ## Mac commands
 
 `dropx` is a single Python file with no packages to install. `dropx --help` and `dropx <command> --help` describe everything below.
