@@ -15,10 +15,21 @@ fn scene_history(s: &mut State) {
 }
 fn scene_clipboard(s: &mut State) {
     s.tab = Tab::Clipboard;
-    s.clipboard_in = Some((
-        std::path::PathBuf::from("/tmp/from-phone.txt"),
-        "https://example.com/a-link-the-phone-sent\n\nand a second line of text".into(),
-    ));
+    s.clipboard_recent = vec![
+        (
+            std::path::PathBuf::from("/tmp/from-phone.txt"),
+            "https://example.com/a-link-the-phone-sent\n\nand a second line of text".into(),
+        ),
+        (
+            std::path::PathBuf::from("/tmp/shopping list.txt"),
+            "milk, eggs, bread".into(),
+        ),
+        (
+            std::path::PathBuf::from("/tmp/read-later.md"),
+            "read https://example.org/post later".into(),
+        ),
+    ];
+    s.clipboard_in = s.clipboard_recent.first().cloned();
 }
 fn scene_settings(s: &mut State) {
     s.tab = Tab::Settings;

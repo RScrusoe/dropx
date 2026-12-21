@@ -129,6 +129,7 @@ pub enum Action {
     ShowKeys(bool),
     SendClipboard,
     CopyFromPhone,
+    CopyClip(usize),
     OpenLink(String),
     RefreshClip,
     ClearHistory,
@@ -186,6 +187,7 @@ pub struct State {
     pub history: Vec<HistoryEntry>,
     pub history_filter: HistoryFilter,
     pub clipboard_in: Option<(PathBuf, String)>,
+    pub clipboard_recent: Vec<(PathBuf, String)>,
     pub clipboard_out: TextEdit,
     pub toast: Option<Toast>,
     pub now: f64,
@@ -233,6 +235,7 @@ impl State {
             history: Vec::new(),
             history_filter: HistoryFilter::All,
             clipboard_in: None,
+            clipboard_recent: Vec::new(),
             clipboard_out: TextEdit::new(""),
             toast: None,
             now: 0.0,
@@ -699,6 +702,12 @@ impl State {
                     self.toast("Copied to the Mac clipboard", Tone::Success);
                 }
             }
+            Action::CopyClip(i) => {
+                if let Some((_, text)) = self.clipboard_recent.get(i).cloned() {
+                    tx.copy(text);
+                    self.toast("Copied to the Mac clipboard", Tone::Success);
+                }
+            }
             Action::OpenLink(link) => {
                 if let Err(e) = tx.open_url(&link) {
                     self.toast(format!("Could not open link: {e}"), Tone::Error);
@@ -771,8 +780,11 @@ impl State {
     }
 
     fn refresh_clip(&mut self) {
-        match clipboard::newest_text_from_phone(&self.paths) {
-            Ok(found) => self.clipboard_in = found,
+        match clipboard::recent_texts_from_phone(&self.paths, 8) {
+            Ok(found) => {
+                self.clipboard_in = found.first().cloned();
+                self.clipboard_recent = found;
+            }
             Err(e) => self.toast(format!("Could not read the phone's text: {e}"), Tone::Error),
         }
     }

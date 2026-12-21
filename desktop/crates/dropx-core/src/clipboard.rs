@@ -59,12 +59,18 @@ pub fn send_clipboard(paths: &Paths, text: &str) -> Result<PathBuf> {
 /// The newest `.txt` or `.md` in the primary shared folder that did not come
 /// from this Mac, with its text.
 pub fn newest_text_from_phone(paths: &Paths) -> Result<Option<(PathBuf, String)>> {
+    Ok(recent_texts_from_phone(paths, 1)?.into_iter().next())
+}
+
+/// The newest `limit` text files from the phone, newest first, each with its
+/// text. Files this Mac sent and hidden files are not included.
+pub fn recent_texts_from_phone(paths: &Paths, limit: usize) -> Result<Vec<(PathBuf, String)>> {
     let folder = Config::load(paths).primary_folder();
     let sent = load_sent(paths);
     let Ok(items) = fs::read_dir(&folder) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    let mut newest: Vec<(SystemTime, PathBuf)> = Vec::new();
     for item in items.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || sent.contains(&name) {
@@ -80,20 +86,16 @@ pub fn newest_text_from_phone(paths: &Paths) -> Result<Option<(PathBuf, String)>
         if !meta.is_file() {
             continue;
         }
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        if newest
-            .as_ref()
-            .map(|(time, _)| modified > *time)
-            .unwrap_or(true)
-        {
-            newest = Some((modified, item.path()));
-        }
+        newest.push((meta.modified().unwrap_or(UNIX_EPOCH), item.path()));
     }
-    let Some((_, path)) = newest else {
-        return Ok(None);
-    };
-    let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
-    Ok(Some((path, text)))
+    newest.sort_by_key(|item| std::cmp::Reverse(item.0));
+    newest.truncate(limit.max(1));
+    let mut texts = Vec::new();
+    for (_, path) in newest {
+        let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+        texts.push((path, text));
+    }
+    Ok(texts)
 }
 
 fn sent_file(paths: &Paths) -> PathBuf {
@@ -137,6 +139,28 @@ mod tests {
         fs::write(folder.join("image.jpg"), "not text").unwrap();
         let still = newest_text_from_phone(&paths).unwrap().unwrap();
         assert_eq!(still.0, folder.join("from-phone.txt"));
+    }
+
+    #[test]
+    fn recent_texts_come_back_newest_first() {
+        let temp = TempDir::new("clipboard-recent");
+        let paths = temp.paths();
+        let folder = temp.path().join("shared");
+        fs::create_dir_all(&folder).unwrap();
+        Config {
+            folders: vec![folder.clone()],
+            ..Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        for (name, text) in [("a.txt", "one"), ("b.md", "two"), ("c.txt", "three")] {
+            fs::write(folder.join(name), text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let recent = recent_texts_from_phone(&paths, 2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].1, "three");
+        assert_eq!(recent[1].1, "two");
     }
 
     #[test]

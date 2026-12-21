@@ -856,6 +856,45 @@ fn clipboard(s: &State) -> El {
                         .child(text(shown).font(t.mono()).color(t.text)),
                 )
                 .child(actions)
+                .child(if s.clipboard_recent.len() > 1 {
+                    section_label(s, "Earlier")
+                } else {
+                    el()
+                })
+                .children(s.clipboard_recent.iter().enumerate().skip(1).map(
+                    |(i, (path, content))| {
+                        let link = first_link(content);
+                        row()
+                            .w_full()
+                            .h(26.0)
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text(file_label(path))
+                                    .font(t.small())
+                                    .color(t.text_secondary)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .single_line(),
+                            )
+                            .child(button(
+                                s,
+                                &format!("clip-copy-{i}"),
+                                "Copy",
+                                Action::CopyClip(i),
+                                Kind::Ghost,
+                            ))
+                            .children(link.map(|link| {
+                                button(
+                                    s,
+                                    &format!("clip-open-{i}"),
+                                    "Open",
+                                    Action::OpenLink(link),
+                                    Kind::Ghost,
+                                )
+                            }))
+                    },
+                ))
         }
         None => empty_state(
             s,
