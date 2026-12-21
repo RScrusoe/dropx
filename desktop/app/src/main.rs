@@ -34,6 +34,30 @@ fn scene_qr(s: &mut State) {
     });
     s.show_qr = true;
 }
+fn scene_folder_error(s: &mut State) {
+    s.entries.clear();
+    s.folder_error = Some(
+        "Cannot read this folder: Permission denied (os error 13) · /Users/rahul/Photos".into(),
+    );
+}
+fn light(s: &mut State) {
+    s.theme = theme::Theme::new(false);
+}
+fn scene_light(s: &mut State) {
+    light(s);
+}
+fn scene_light_settings(s: &mut State) {
+    scene_settings(s);
+    light(s);
+}
+fn scene_light_qr(s: &mut State) {
+    scene_qr(s);
+    light(s);
+}
+fn scene_light_menu(s: &mut State) {
+    scene_menu(s);
+    light(s);
+}
 fn scene_menu(s: &mut State) {
     let folder = s.config.primary_folder();
     s.menu = Some(state::Menu {
@@ -63,6 +87,11 @@ fn main() {
             ("qr", scene_qr),
             ("select", scene_select),
             ("menu", scene_menu),
+            ("folder-error", scene_folder_error),
+            ("light", scene_light),
+            ("light-settings", scene_light_settings),
+            ("light-qr", scene_light_qr),
+            ("light-menu", scene_light_menu),
         ],
         poll: Some(poll),
         on_key: Some(on_key),

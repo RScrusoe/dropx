@@ -167,6 +167,7 @@ pub struct State {
     pub status: ServerStatus,
     pub dir: PathBuf,
     pub entries: Vec<Entry>,
+    pub folder_error: Option<String>,
     pub selected: HashSet<PathBuf>,
     pub select_mode: bool,
     pub search: TextEdit,
@@ -211,6 +212,7 @@ impl State {
             status,
             dir,
             entries: Vec::new(),
+            folder_error: None,
             selected: HashSet::new(),
             select_mode: false,
             search: TextEdit::new(""),
@@ -316,13 +318,13 @@ impl State {
 
     fn reload_entries(&mut self) {
         match fsops::list_dir(&self.dir) {
-            Ok(list) => self.entries = list,
+            Ok(list) => {
+                self.entries = list;
+                self.folder_error = None;
+            }
             Err(e) => {
                 self.entries.clear();
-                self.toast(
-                    format!("Cannot read {}: {e}", self.dir.display()),
-                    Tone::Error,
-                );
+                self.folder_error = Some(format!("Cannot read this folder: {e}"));
             }
         }
     }

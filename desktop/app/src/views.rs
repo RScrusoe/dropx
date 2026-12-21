@@ -372,12 +372,39 @@ fn files(s: &State) -> El {
     let rows: Rc<Vec<dropx_core::Entry>> = Rc::new(entries.into_iter().cloned().collect());
     let mut list = col().key("file-list").w_full().gap(1.0);
     if count == 0 {
-        list = list.child(empty_state(
-            s,
-            "No files yet",
-            "Send something from your phone, or drop a file above.",
-            "◌",
-        ));
+        list = list.child(match &s.folder_error {
+            Some(problem) => col()
+                .w_full()
+                .py(26.0)
+                .gap(8.0)
+                .center()
+                .child(text("⚠").font(t.big_number()).color(t.danger))
+                .child(
+                    text("This folder is not readable")
+                        .font(t.body_medium())
+                        .color(t.text),
+                )
+                .child(
+                    text(problem.clone())
+                        .font(t.small())
+                        .color(t.text_muted)
+                        .max_w(460.0)
+                        .wrap(),
+                )
+                .child(button(
+                    s,
+                    "folder-retry",
+                    "Try again",
+                    Action::Refresh,
+                    Kind::Secondary,
+                )),
+            None => empty_state(
+                s,
+                "No files yet",
+                "Send something from your phone, or drop a file above.",
+                "◌",
+            ),
+        });
     } else {
         let keys = rows.clone();
         let items = rows.clone();
@@ -478,7 +505,11 @@ fn files(s: &State) -> El {
         .h_full()
         .gap(12.0)
         .child(toolbar)
-        .child(drop_zone(s))
+        .child(if s.folder_error.is_some() {
+            el()
+        } else {
+            drop_zone(s)
+        })
         .child(
             row()
                 .w_full()
