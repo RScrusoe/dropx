@@ -163,6 +163,23 @@ fn right_clicking_a_file_opens_its_menu() {
 }
 
 #[test]
+fn a_text_file_can_be_previewed_from_its_menu() {
+    let (mut rt, shared, _temp) = app("preview");
+    std::fs::write(shared.join("notes.txt"), "hello from the phone").unwrap();
+    rt.frame(0.0);
+    click(&mut rt, "files-refresh");
+    let (x, y) = rt.find("file-notes.txt").expect("the file row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.1);
+    click(&mut rt, "menu-item-1");
+    let preview = rt.state.preview.as_ref().expect("the preview sheet");
+    assert_eq!(preview.name, "notes.txt");
+    assert_eq!(preview.text, "hello from the phone");
+    assert!(rt.find("preview-overlay").is_some());
+}
+
+#[test]
 fn selecting_rows_toggles_and_select_mode_clears_them() {
     let (mut rt, shared, _temp) = app("select");
     std::fs::write(shared.join("one.txt"), "1").unwrap();

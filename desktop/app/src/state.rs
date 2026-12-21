@@ -136,6 +136,8 @@ pub enum Action {
     SetHistoryFilter(HistoryFilter),
     OpenMenu(MenuTarget, f32, f32),
     CopyPath(PathBuf),
+    Preview(PathBuf),
+    ClosePreview,
     SaveSettings,
     DownloadApk,
     DismissToast,
@@ -149,6 +151,14 @@ pub enum MenuTarget {
     Folder(PathBuf),
     History(usize),
     Clipboard,
+}
+
+/// A text file shown in the preview sheet.
+#[derive(Clone, Debug)]
+pub struct Preview {
+    pub name: String,
+    pub path: PathBuf,
+    pub text: String,
 }
 
 /// An open context menu: where it was opened and on what.
@@ -182,6 +192,7 @@ pub struct State {
     pub last_tick: f64,
     pub show_qr: bool,
     pub menu: Option<Menu>,
+    pub preview: Option<Preview>,
     pub settings_port: TextEdit,
     pub settings_idle: TextEdit,
     pub settings_password: TextEdit,
@@ -227,6 +238,7 @@ impl State {
             last_tick: 0.0,
             show_qr: false,
             menu: None,
+            preview: None,
             settings_port: TextEdit::new(cfg.port.to_string()),
             settings_idle: TextEdit::new(cfg.idle_minutes.to_string()),
             settings_password: TextEdit::new(""),
@@ -314,6 +326,31 @@ impl State {
             tone,
             until: self.now + 5.0,
         });
+    }
+
+    /// Text files under 200 KB open in the preview sheet; anything else
+    /// is handed to the system's own viewer.
+    fn open_preview(&mut self, path: PathBuf) {
+        const MAX: u64 = 200 * 1024;
+        let read = match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX => Err("it is larger than 200 KB".to_string()),
+            Ok(_) => match std::fs::read(&path) {
+                Ok(bytes) if bytes.contains(&0) => Err("it is not text".to_string()),
+                Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) => Err(e.to_string()),
+            },
+            Err(e) => Err(e.to_string()),
+        };
+        match read {
+            Ok(text) => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                self.preview = Some(Preview { name, path, text });
+            }
+            Err(why) => self.toast(format!("Cannot preview: {why}"), Tone::Info),
+        }
     }
 
     fn reload_entries(&mut self) {
@@ -611,6 +648,8 @@ impl State {
             Action::OpenMenu(target, x, y) => {
                 self.menu = Some(Menu { x, y, target });
             }
+            Action::Preview(path) => self.open_preview(path),
+            Action::ClosePreview => self.preview = None,
             Action::CopyPath(path) => {
                 tx.copy(path.display().to_string());
                 self.toast("Path copied", Tone::Success);

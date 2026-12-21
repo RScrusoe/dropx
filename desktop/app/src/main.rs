@@ -40,6 +40,13 @@ fn scene_folder_error(s: &mut State) {
         "Cannot read this folder: Permission denied (os error 13) · /Users/rahul/Photos".into(),
     );
 }
+fn scene_preview(s: &mut State) {
+    s.preview = Some(state::Preview {
+        name: "notes-from-phone.txt".into(),
+        path: std::path::PathBuf::from("/tmp/notes-from-phone.txt"),
+        text: "hello from the phone\nhttps://example.com\n\nline 4\nline 5\nline 6".into(),
+    });
+}
 fn light(s: &mut State) {
     s.theme = theme::Theme::new(false);
 }
@@ -88,6 +95,7 @@ fn main() {
             ("select", scene_select),
             ("menu", scene_menu),
             ("folder-error", scene_folder_error),
+            ("preview", scene_preview),
             ("light", scene_light),
             ("light-settings", scene_light_settings),
             ("light-qr", scene_light_qr),
@@ -147,6 +155,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         (Key::Escape, _) => {
             if s.menu.is_some() {
                 s.menu = None;
+            } else if s.preview.is_some() {
+                s.apply(Action::ClosePreview, tx);
             } else if s.show_qr {
                 s.apply(Action::ShowQr(false), tx);
             } else if s.select_mode {

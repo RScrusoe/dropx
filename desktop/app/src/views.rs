@@ -40,6 +40,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.show_qr {
         root = root.child(qr_overlay(s));
     }
+    if s.preview.is_some() {
+        root = root.child(preview_overlay(s));
+    }
     if s.menu.is_some() {
         root = root.child(context_menu(s));
     }
@@ -1110,16 +1113,20 @@ fn menu_rows(s: &State, target: &MenuTarget) -> Vec<MenuRow> {
     match target {
         MenuTarget::File(path) => {
             let is_dir = s.entries.iter().any(|e| &e.path == path && e.is_dir);
-            vec![
-                MenuRow::new(
-                    if is_dir { "Open folder" } else { "Open" },
-                    Action::Open(path.clone()),
-                ),
+            let mut rows = vec![MenuRow::new(
+                if is_dir { "Open folder" } else { "Open" },
+                Action::Open(path.clone()),
+            )];
+            if !is_dir && is_text_name(&path.to_string_lossy()) {
+                rows.push(MenuRow::new("Preview", Action::Preview(path.clone())));
+            }
+            rows.extend([
                 MenuRow::new("Reveal in Finder", Action::Reveal(path.clone())),
                 MenuRow::new("Copy path", Action::CopyPath(path.clone())),
                 MenuRow::new("Select", Action::Select(path.clone())),
                 MenuRow::new("Move to Trash", Action::Trash(path.clone())).danger(),
-            ]
+            ]);
+            rows
         }
         MenuTarget::Folder(path) => {
             let mut rows = vec![
@@ -1206,6 +1213,146 @@ fn context_menu(s: &State) -> El {
         )
         .child(el().key(anchor).absolute(menu.x, menu.y).size(0.0, 0.0))
         .child(surface.anchored_fit(anchor, Side::Bottom, Align::Start, 2.0))
+}
+
+fn is_text_name(name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "json"
+            | "csv"
+            | "tsv"
+            | "log"
+            | "sh"
+            | "rs"
+            | "java"
+            | "kt"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "conf"
+            | "sql"
+            | "py"
+            | "go"
+            | "rb"
+            | "c"
+            | "h"
+            | "cpp"
+            | "swift"
+            | "html"
+            | "css"
+    )
+}
+
+fn preview_overlay(s: &State) -> El {
+    let t = s.theme;
+    let Some(preview) = &s.preview else {
+        return el();
+    };
+    let lines = preview.text.lines().count();
+    col()
+        .key("preview-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(t.shadow.alpha(0.55))
+        .child(
+            col()
+                .w(640.0)
+                .max_h(560.0)
+                .padding(18.0)
+                .gap(10.0)
+                .radius(14.0)
+                .fill(t.surface)
+                .border(1.0, t.card_border)
+                .modal(true, |s: &mut State| s.preview = None)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(preview.name.clone())
+                                .font(t.body_medium())
+                                .color(t.text)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .single_line(),
+                        )
+                        .child(
+                            text(format!("{lines} lines"))
+                                .font(t.tiny())
+                                .color(t.text_muted),
+                        )
+                        .child(row_button(
+                            s,
+                            "preview-close",
+                            &icons::CLOSE,
+                            Action::ClosePreview,
+                        )),
+                )
+                .child(
+                    col()
+                        .key("preview-text")
+                        .w_full()
+                        .h(320.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(
+                            text(preview.text.clone())
+                                .font(t.mono())
+                                .color(t.text)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(button(
+                            s,
+                            "preview-open",
+                            "Open",
+                            Action::Open(preview.path.clone()),
+                            Kind::Primary,
+                        ))
+                        .child(button(
+                            s,
+                            "preview-reveal",
+                            "Reveal in Finder",
+                            Action::Reveal(preview.path.clone()),
+                            Kind::Secondary,
+                        ))
+                        .children(first_link(&preview.text).map(|link| {
+                            button(
+                                s,
+                                "preview-link",
+                                "Open link",
+                                Action::OpenLink(link),
+                                Kind::Secondary,
+                            )
+                        }))
+                        .child(el().grow(1.0))
+                        .child(button(
+                            s,
+                            "preview-done",
+                            "Done",
+                            Action::ClosePreview,
+                            Kind::Ghost,
+                        )),
+                ),
+        )
 }
 
 fn qr_overlay(s: &State) -> El {
