@@ -51,6 +51,24 @@ fn scene_folder_error(s: &mut State) {
         "Cannot read this folder: Permission denied (os error 13) · /Users/rahul/Photos".into(),
     );
 }
+fn scene_menu_file(s: &mut State) {
+    let text = s.entries.iter().find(|e| {
+        !e.is_dir
+            && matches!(
+                std::path::Path::new(&e.name)
+                    .extension()
+                    .and_then(|x| x.to_str()),
+                Some("txt" | "md" | "sh" | "py" | "rs" | "json")
+            )
+    });
+    if let Some(entry) = text {
+        s.menu = Some(state::Menu {
+            x: 380.0,
+            y: 340.0,
+            target: state::MenuTarget::File(entry.path.clone()),
+        });
+    }
+}
 fn scene_keys(s: &mut State) {
     s.show_keys = true;
 }
@@ -108,6 +126,7 @@ fn main() {
             ("qr", scene_qr),
             ("select", scene_select),
             ("menu", scene_menu),
+            ("menu-file", scene_menu_file),
             ("folder-error", scene_folder_error),
             ("preview", scene_preview),
             ("keys", scene_keys),

@@ -1172,6 +1172,7 @@ struct MenuRow {
     label: String,
     action: Action,
     danger: bool,
+    above_line: bool,
 }
 
 impl MenuRow {
@@ -1180,11 +1181,18 @@ impl MenuRow {
             label: label.into(),
             action,
             danger: false,
+            above_line: false,
         }
     }
 
     fn danger(mut self) -> MenuRow {
         self.danger = true;
+        self
+    }
+
+    /// Draws a hairline above this row, to part it from the ones before.
+    fn parted(mut self) -> MenuRow {
+        self.above_line = true;
         self
     }
 }
@@ -1199,12 +1207,18 @@ fn menu_rows(s: &State, target: &MenuTarget) -> Vec<MenuRow> {
             )];
             if !is_dir && is_text_name(&path.to_string_lossy()) {
                 rows.push(MenuRow::new("Preview", Action::Preview(path.clone())));
+                rows.push(MenuRow::new(
+                    "Send text to phone",
+                    Action::SendTextToPhone(path.clone()),
+                ));
             }
             rows.extend([
                 MenuRow::new("Reveal in Finder", Action::Reveal(path.clone())),
                 MenuRow::new("Copy path", Action::CopyPath(path.clone())),
                 MenuRow::new("Select", Action::Select(path.clone())),
-                MenuRow::new("Move to Trash", Action::Trash(path.clone())).danger(),
+                MenuRow::new("Move to Trash", Action::Trash(path.clone()))
+                    .danger()
+                    .parted(),
             ]);
             rows
         }
@@ -1258,6 +1272,9 @@ fn context_menu(s: &State) -> El {
         .shadow(6.0, 18.0, t.shadow.alpha(0.5));
     for (i, item) in rows.into_iter().enumerate() {
         let action = item.action;
+        if item.above_line {
+            surface = surface.child(el().w_full().h(1.0).my(3.0).fill(t.card_border));
+        }
         surface = surface.child(
             row()
                 .key(format!("menu-item-{i}"))

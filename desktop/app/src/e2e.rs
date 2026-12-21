@@ -199,6 +199,23 @@ fn a_text_file_can_be_previewed_from_its_menu() {
 }
 
 #[test]
+fn a_text_file_can_be_sent_to_the_phone_clipboard() {
+    let (mut rt, shared, _temp) = app("send-text");
+    std::fs::write(shared.join("link.txt"), "https://example.com/x").unwrap();
+    rt.frame(0.0);
+    click(&mut rt, "files-refresh");
+    let (x, y) = rt.find("file-link.txt").expect("the file row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.1);
+    click(&mut rt, "menu-item-2");
+    assert_eq!(
+        std::fs::read_to_string(rt.state.paths.info_dir().join("clip.txt")).unwrap(),
+        "https://example.com/x"
+    );
+}
+
+#[test]
 fn selecting_rows_toggles_and_select_mode_clears_them() {
     let (mut rt, shared, _temp) = app("select");
     std::fs::write(shared.join("one.txt"), "1").unwrap();

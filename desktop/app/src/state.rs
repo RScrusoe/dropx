@@ -12,6 +12,9 @@ use rune::{TextEdit, Tx};
 
 use crate::theme::{Theme, human_time};
 
+/// The most text the preview and the phone clipboard take at once.
+pub const TEXT_LIMIT: u64 = 200 * 1024;
+
 /// Which transfers the History tab shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoryFilter {
@@ -140,6 +143,7 @@ pub enum Action {
     CopyPath(PathBuf),
     Preview(PathBuf),
     ClosePreview,
+    SendTextToPhone(PathBuf),
     SaveSettings,
     DownloadApk,
     DismissToast,
@@ -337,9 +341,10 @@ impl State {
     /// Text files under 200 KB open in the preview sheet; anything else
     /// is handed to the system's own viewer.
     fn open_preview(&mut self, path: PathBuf) {
-        const MAX: u64 = 200 * 1024;
         let read = match std::fs::metadata(&path) {
-            Ok(meta) if meta.len() > MAX => Err("it is larger than 200 KB".to_string()),
+            Ok(meta) if meta.len() > TEXT_LIMIT => {
+                Err(format!("it is larger than {} KB", TEXT_LIMIT / 1024))
+            }
             Ok(_) => match std::fs::read(&path) {
                 Ok(bytes) if bytes.contains(&0) => Err("it is not text".to_string()),
                 Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
@@ -656,6 +661,23 @@ impl State {
             }
             Action::Preview(path) => self.open_preview(path),
             Action::ClosePreview => self.preview = None,
+            Action::SendTextToPhone(path) => match std::fs::read(&path) {
+                Ok(bytes) if bytes.len() as u64 <= TEXT_LIMIT => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    match clipboard::send_clipboard(&self.paths, &text) {
+                        Ok(_) => self.toast("Text is on the phone clipboard", Tone::Success),
+                        Err(e) => self.toast(format!("Could not send: {e}"), Tone::Error),
+                    }
+                }
+                Ok(_) => self.toast(
+                    format!(
+                        "Only files under {} KB can be sent as text",
+                        TEXT_LIMIT / 1024
+                    ),
+                    Tone::Info,
+                ),
+                Err(e) => self.toast(format!("Could not read: {e}"), Tone::Error),
+            },
             Action::CopyPath(path) => {
                 tx.copy(path.display().to_string());
                 self.toast("Path copied", Tone::Success);
