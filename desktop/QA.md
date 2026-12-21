@@ -9,13 +9,14 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 
 - [x] Opens a native window; min size 820×540; standard titled window (no traffic-light overlap)
 - [x] Window title follows the server (`dropx · 192.168.0.7:3923`)
-- [x] Dark and light appearance (⌘D), readable contrast in both
+- [x] Dark and light appearance (⌘D), readable contrast in both, both checked as PNGs
 - [x] No redraw loop when idle (poll only runs while sharing or a toast is up)
 - [x] Header: brand, status pill (Sharing / Not sharing), address, Copy, QR, Open, Stop/Share
 - [x] Sidebar: Files, History, Clipboard, Settings; shared-folder list; server card with idle countdown
 - [x] Footer: folder count, toast, shortcut hints
 - [x] Toast is dismissible and fades after a few seconds
 - [x] Empty states for every list
+- [x] A `?` sheet lists every bound shortcut
 - [ ] Full keyboard navigation (Tab order, focus rings) checked end to end
 - [x] Accessibility labels on icon-only controls
 - [ ] Window remembers size/position
@@ -47,7 +48,7 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Restart the running server after adding/removing a folder (copyparty reads volumes at startup)
 - [x] Changes are saved to `config.json`
 - [x] The folder path is visible in the app
-- [ ] A folder that disappears or has no permission shows a clear error
+- [x] A folder that disappears or has no permission shows an inline error and Try again
 - [ ] Mount names on the phone are readable and stable after a restart
 
 ## Mac app: files
@@ -63,7 +64,7 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Human sizes and relative times
 - [x] Toast when a file arrives from the phone
 - [x] Right-click menu on a row (Open, Reveal, Copy path, Trash, Select)
-- [ ] Inline image preview / Quick Look
+- [x] Text preview from the right-click menu; images open in the system viewer
 - [ ] Long file names truncate instead of pushing the row
 - [x] Thousands of files stay smooth (the list is built row by row, only what is on screen)
 
