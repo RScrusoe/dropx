@@ -126,6 +126,7 @@ pub enum Action {
     OpenWeb,
     OpenLog,
     ShowQr(bool),
+    ShowKeys(bool),
     SendClipboard,
     CopyFromPhone,
     OpenLink(String),
@@ -191,6 +192,7 @@ pub struct State {
     pub title: String,
     pub last_tick: f64,
     pub show_qr: bool,
+    pub show_keys: bool,
     pub menu: Option<Menu>,
     pub preview: Option<Preview>,
     pub settings_port: TextEdit,
@@ -237,6 +239,7 @@ impl State {
             title: String::new(),
             last_tick: 0.0,
             show_qr: false,
+            show_keys: false,
             menu: None,
             preview: None,
             settings_port: TextEdit::new(cfg.port.to_string()),
@@ -674,6 +677,7 @@ impl State {
                 }
             }
             Action::ShowQr(show) => self.show_qr = show,
+            Action::ShowKeys(show) => self.show_keys = show,
             Action::SendClipboard => {
                 let text = self.clipboard_out.text.clone();
                 if text.trim().is_empty() {

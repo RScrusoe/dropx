@@ -40,6 +40,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.show_qr {
         root = root.child(qr_overlay(s));
     }
+    if s.show_keys {
+        root = root.child(keys_overlay(s));
+    }
     if s.preview.is_some() {
         root = root.child(preview_overlay(s));
     }
@@ -1355,6 +1358,60 @@ fn preview_overlay(s: &State) -> El {
         )
 }
 
+fn keys_overlay(s: &State) -> El {
+    let t = s.theme;
+    let rows = [
+        ("⌘ R", "Refresh the folder"),
+        ("⌘ S", "Start or stop sharing"),
+        ("⌘ K", "Show the QR code"),
+        ("⌘ C", "Copy the address, or the selected paths"),
+        ("⌘ D", "Switch dark and light"),
+        ("⌘ F", "Clear the file search"),
+        ("⌘ A", "Select everything in select mode"),
+        ("⌘ O", "Open the current folder"),
+        ("⌘ ,", "Settings"),
+        ("Esc", "Close a sheet, leave select mode"),
+        ("?", "This list"),
+    ];
+    col()
+        .key("keys-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(t.shadow.alpha(0.55))
+        .child(
+            col()
+                .w(420.0)
+                .padding(20.0)
+                .gap(12.0)
+                .radius(14.0)
+                .fill(t.surface)
+                .border(1.0, t.card_border)
+                .modal(true, |s: &mut State| s.show_keys = false)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text("Keyboard shortcuts").font(t.title()).color(t.text))
+                        .child(el().grow(1.0))
+                        .child(row_button(
+                            s,
+                            "keys-close",
+                            &icons::CLOSE,
+                            Action::ShowKeys(false),
+                        )),
+                )
+                .children(rows.map(|(key, what)| {
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .child(text(key).font(t.mono()).color(t.text_secondary).w(48.0))
+                        .child(text(what).font(t.small()).color(t.text))
+                })),
+        )
+}
+
 fn qr_overlay(s: &State) -> El {
     let t = s.theme;
     let rows = s.qr_rows();
@@ -1452,7 +1509,7 @@ fn footer(s: &State) -> El {
         );
     }
     bar.child(
-        text("⌘R refresh · ⌘S share · ⌘K QR · ⌘C copy")
+        text("⌘R refresh · ⌘S share · ⌘K QR · ⌘C copy · ? keys")
             .font(t.tiny())
             .color(t.text_muted),
     )

@@ -140,6 +140,25 @@ fn clicking_outside_the_qr_sheet_closes_it() {
 }
 
 #[test]
+fn question_mark_opens_the_shortcut_sheet_and_escape_closes_it() {
+    let (mut rt, _, _temp) = app("keys");
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt.key(KeyEvent {
+        key: Key::Text("?".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.1);
+    assert!(rt.find("keys-overlay").is_some(), "? opens the sheet");
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.2);
+    assert!(rt.find("keys-overlay").is_none(), "Escape closes it");
+}
+
+#[test]
 fn right_clicking_a_file_opens_its_menu() {
     let (mut rt, shared, _temp) = app("menu");
     std::fs::write(shared.join("one.txt"), "1").unwrap();
