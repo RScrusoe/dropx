@@ -495,7 +495,7 @@ fn files(s: &State) -> El {
                 "files-trash",
                 "Trash",
                 Action::TrashSelected,
-                Kind::Ghost,
+                Kind::Danger,
             ));
     }
 
@@ -567,8 +567,6 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
     let t = s.theme;
     let path = e.path.clone();
     let open = path.clone();
-    let reveal = path.clone();
-    let trash = path.clone();
     let drag = path.clone();
     let dbl = path.clone();
     let ctx = path.clone();
@@ -642,26 +640,12 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
         .child(if s.select_mode {
             el()
         } else {
-            row()
-                .gap(2.0)
-                .child(row_button(
-                    s,
-                    &format!("row-open-{}", e.name),
-                    &icons::CHEVRON_RIGHT,
-                    Action::Open(open),
-                ))
-                .child(row_button(
-                    s,
-                    &format!("row-reveal-{}", e.name),
-                    &icons::EYE,
-                    Action::Reveal(reveal),
-                ))
-                .child(row_button(
-                    s,
-                    &format!("row-trash-{}", e.name),
-                    &icons::TRASH,
-                    Action::Trash(trash),
-                ))
+            row_button(
+                s,
+                &format!("row-open-{}", e.name),
+                &icons::CHEVRON_RIGHT,
+                Action::Open(open),
+            )
         })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| s.apply(Action::Select(path.clone()), tx))
         .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -1012,7 +996,7 @@ fn settings(s: &State) -> El {
                             &format!("folder-remove-{}", folder.display()),
                             "Remove",
                             Action::RemoveFolder(path),
-                            Kind::Ghost,
+                            Kind::Danger,
                         ))
                 })),
         ))
@@ -1061,7 +1045,7 @@ fn settings(s: &State) -> El {
                 .child(button(
                     s,
                     "settings-web",
-                    "Web UI",
+                    "Open web UI",
                     Action::OpenWeb,
                     Kind::Ghost,
                 )),
@@ -1334,6 +1318,8 @@ enum Kind {
     Primary,
     Secondary,
     Ghost,
+    /// A quiet destructive action: danger ink, a danger tint on hover.
+    Danger,
 }
 
 fn button(s: &State, key: &str, label: &str, action: Action, kind: Kind) -> El {
@@ -1342,9 +1328,11 @@ fn button(s: &State, key: &str, label: &str, action: Action, kind: Kind) -> El {
         Kind::Primary => (t.accent, t.accent_text, t.accent),
         Kind::Secondary => (t.card, t.text, t.card_border),
         Kind::Ghost => (t.surface.alpha(0.0), t.text_secondary, t.surface.alpha(0.0)),
+        Kind::Danger => (t.surface.alpha(0.0), t.danger, t.surface.alpha(0.0)),
     };
     let hover = match kind {
         Kind::Primary => t.accent.alpha(0.85),
+        Kind::Danger => t.danger.alpha(0.12),
         _ => t.hover,
     };
     row()
