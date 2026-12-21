@@ -17,6 +17,7 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Toast is dismissible and fades after a few seconds
 - [x] Empty states for every list
 - [x] A `?` sheet lists every bound shortcut
+- [x] Focus rings are drawn in the app accent, and Tab order was checked by scripted keys
 - [ ] Full keyboard navigation (Tab order, focus rings) checked end to end
 - [x] Accessibility labels on icon-only controls
 - [ ] Window remembers size/position
@@ -56,6 +57,7 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] List a folder: dirs first, then files, hidden dotfiles skipped
 - [x] Navigate into a folder (double-click), go up
 - [x] Search, sort (newest / name / largest)
+- [x] Search across every shared folder (bounded to 500 matches, 12 levels)
 - [x] Multi-select mode, select all, none
 - [x] Copy selected paths, move selection to Trash
 - [x] Open / reveal a single item
@@ -82,6 +84,8 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 ## Mac app: clipboard
 
 - [x] Phone → Mac: newest text file, Copy to Mac clipboard, Open link for URLs
+- [x] The last eight texts from the phone, each with Copy and Open
+- [x] A text file can be sent to the phone clipboard from its menu
 - [x] Refresh on demand and while the tab is open
 - [x] Files sent by this Mac are not read back as incoming
 - [x] Long text is capped in the view
