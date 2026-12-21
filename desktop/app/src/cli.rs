@@ -94,10 +94,21 @@ impl Args {
         self.raw.get(i + 1).cloned()
     }
 
+    /// Arguments after `--`, handed to copyparty untouched.
+    fn extra(&self) -> Vec<String> {
+        match self.raw.iter().position(|a| a == "--") {
+            Some(i) => self.raw[i + 1..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
     fn positionals(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut skip = false;
         for a in &self.raw {
+            if a == "--" {
+                break;
+            }
             if skip {
                 skip = false;
                 continue;
@@ -179,7 +190,7 @@ fn options(args: &Args, paths: &Paths) -> ServerOptions {
         password: args
             .value("--password")
             .or_else(|| std::env::var("DROPX_PASSWORD").ok()),
-        extra: Vec::new(),
+        extra: args.extra(),
     }
 }
 
@@ -324,8 +335,8 @@ fn send(raw: &[String]) -> dropx_core::Result<()> {
     let args = Args::new(raw);
     if args.has("--clipboard") {
         let text = clipboard::paste_text()?;
-        let path = clipboard::send_clipboard(&paths(), &text)?;
-        println!("Sent the clipboard as {}", path.display());
+        clipboard::send_clipboard(&paths(), &text)?;
+        println!("Sent the clipboard to the phone");
         return Ok(());
     }
     let files = args.positionals();
@@ -398,7 +409,7 @@ fn qr_cmd() -> dropx_core::Result<()> {
     let port = server::status(&paths)
         .running_port()
         .unwrap_or(config(&paths).port);
-    let q = qr::Qr::encode(&format!("http://{}:{port}", net::lan_address()))?;
+    let q = qr::Qr::encode(&format!("http://{}:{port}/", net::lan_address()))?;
     println!("{}", q.ascii());
     Ok(())
 }

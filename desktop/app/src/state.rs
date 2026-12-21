@@ -12,6 +12,33 @@ use rune::{TextEdit, Tx};
 
 use crate::theme::{Theme, human_time};
 
+/// Which transfers the History tab shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    In,
+    Out,
+}
+
+impl HistoryFilter {
+    pub fn title(self) -> &'static str {
+        match self {
+            HistoryFilter::All => "All",
+            HistoryFilter::In => "Received",
+            HistoryFilter::Out => "Sent",
+        }
+    }
+
+    pub fn keeps(self, direction: dropx_core::Direction) -> bool {
+        match self {
+            HistoryFilter::All => true,
+            HistoryFilter::In => direction == dropx_core::Direction::In,
+            HistoryFilter::Out => direction == dropx_core::Direction::Out,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Files,
@@ -95,7 +122,6 @@ pub enum Action {
     StartServer,
     StopServer,
     ToggleServer,
-    RequestStopFromPhone,
     CopyUrl,
     OpenWeb,
     OpenLog,
@@ -107,10 +133,30 @@ pub enum Action {
     ClearHistory,
     OpenHistory(usize),
     RevealHistory(usize),
+    SetHistoryFilter(HistoryFilter),
+    OpenMenu(MenuTarget, f32, f32),
+    CopyPath(PathBuf),
     SaveSettings,
     DownloadApk,
     DismissToast,
     Error(String),
+}
+
+/// What a right-click menu was opened on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuTarget {
+    File(PathBuf),
+    Folder(PathBuf),
+    History(usize),
+    Clipboard,
+}
+
+/// An open context menu: where it was opened and on what.
+#[derive(Clone, Debug)]
+pub struct Menu {
+    pub x: f32,
+    pub y: f32,
+    pub target: MenuTarget,
 }
 
 pub struct State {
@@ -126,6 +172,7 @@ pub struct State {
     pub search: TextEdit,
     pub sort: Sort,
     pub history: Vec<HistoryEntry>,
+    pub history_filter: HistoryFilter,
     pub clipboard_in: Option<(PathBuf, String)>,
     pub clipboard_out: TextEdit,
     pub toast: Option<Toast>,
@@ -133,6 +180,7 @@ pub struct State {
     pub title: String,
     pub last_tick: f64,
     pub show_qr: bool,
+    pub menu: Option<Menu>,
     pub settings_port: TextEdit,
     pub settings_idle: TextEdit,
     pub settings_password: TextEdit,
@@ -168,6 +216,7 @@ impl State {
             search: TextEdit::new(""),
             sort: Sort::Newest,
             history: Vec::new(),
+            history_filter: HistoryFilter::All,
             clipboard_in: None,
             clipboard_out: TextEdit::new(""),
             toast: None,
@@ -175,6 +224,7 @@ impl State {
             title: String::new(),
             last_tick: 0.0,
             show_qr: false,
+            menu: None,
             settings_port: TextEdit::new(cfg.port.to_string()),
             settings_idle: TextEdit::new(cfg.idle_minutes.to_string()),
             settings_password: TextEdit::new(""),
@@ -342,6 +392,17 @@ impl State {
         }
     }
 
+    /// copyparty reads its volumes once at startup, so a folder change needs a restart.
+    fn restart_if_sharing(&mut self, message: &str) {
+        if self.is_running() {
+            self.stop_server();
+            self.start_server();
+            self.toast(format!("{message} · server restarted"), Tone::Success);
+        } else {
+            self.toast(message, Tone::Info);
+        }
+    }
+
     fn send(&mut self, sources: Vec<PathBuf>) {
         if sources.is_empty() {
             return;
@@ -446,16 +507,22 @@ impl State {
                 self.first_scan = true;
                 self.known.clear();
                 self.reload_entries();
-                self.toast("Folder shared", Tone::Success);
+                self.restart_if_sharing("Folder shared");
             }
             Action::RemoveFolder(path) => {
+                if self.config.folders.len() <= 1 {
+                    self.toast("Keep at least one shared folder", Tone::Info);
+                    return;
+                }
                 self.config.remove_folder(&path);
                 let _ = self.config.save(&self.paths);
                 if self.dir == path {
                     self.dir = self.config.primary_folder();
+                    self.first_scan = true;
+                    self.known.clear();
                     self.reload_entries();
                 }
-                self.toast("Folder removed from the list", Tone::Info);
+                self.restart_if_sharing("Folder removed");
             }
             Action::Navigate(path) => {
                 self.dir = path;
@@ -538,10 +605,14 @@ impl State {
                     self.start_server();
                 }
             }
-            Action::RequestStopFromPhone => match server::request_stop(&self.paths) {
-                Ok(()) => self.toast("Server will stop in a moment", Tone::Info),
-                Err(e) => self.toast(format!("Could not ask it to stop: {e}"), Tone::Error),
-            },
+            Action::SetHistoryFilter(filter) => self.history_filter = filter,
+            Action::OpenMenu(target, x, y) => {
+                self.menu = Some(Menu { x, y, target });
+            }
+            Action::CopyPath(path) => {
+                tx.copy(path.display().to_string());
+                self.toast("Path copied", Tone::Success);
+            }
             Action::CopyUrl => {
                 let url = format!("http://{}", self.address());
                 tx.copy(url);
@@ -568,13 +639,9 @@ impl State {
                     self.toast("Nothing to send", Tone::Info);
                 } else {
                     match clipboard::send_clipboard(&self.paths, &text) {
-                        Ok(path) => {
+                        Ok(_) => {
                             self.clipboard_out = TextEdit::new("");
-                            self.toast(
-                                format!("Sent {} to the phone", file_name(&path)),
-                                Tone::Success,
-                            );
-                            self.reload_entries();
+                            self.toast("Copied on your phone", Tone::Success);
                         }
                         Err(e) => self.toast(format!("Could not send: {e}"), Tone::Error),
                     }
@@ -666,7 +733,7 @@ impl State {
     }
 
     pub fn qr_rows(&self) -> Vec<Vec<bool>> {
-        qr::Qr::encode(&format!("http://{}", self.address()))
+        qr::Qr::encode(&format!("http://{}/", self.address()))
             .map_or_else(|_| Vec::new(), |q| q.rows())
     }
 
@@ -675,25 +742,23 @@ impl State {
             Direction::In => "from phone",
             Direction::Out => "to phone",
         };
-        format!(
-            "{} · {} · {}",
-            fsops::human_size(entry.bytes),
-            verb,
-            human_time(entry.at, epoch_now())
-        )
+        let time = human_time(entry.at, epoch_now());
+        let base = if entry.bytes == 0 {
+            verb.to_string()
+        } else {
+            format!("{} · {}", fsops::human_size(entry.bytes), verb)
+        };
+        if time.is_empty() {
+            base
+        } else {
+            format!("{base} · {time}")
+        }
     }
 }
 
 fn non_empty(text: &str) -> Option<String> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -708,14 +773,19 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_password_setting_means_no_password() {
-        assert_eq!(non_empty("   "), None);
-        assert_eq!(non_empty(" s3cret "), Some("s3cret".into()));
+    fn history_filters_keep_their_own_direction() {
+        use dropx_core::Direction;
+        assert!(HistoryFilter::All.keeps(Direction::In));
+        assert!(HistoryFilter::All.keeps(Direction::Out));
+        assert!(HistoryFilter::In.keeps(Direction::In));
+        assert!(!HistoryFilter::In.keeps(Direction::Out));
+        assert!(HistoryFilter::Out.keeps(Direction::Out));
+        assert!(!HistoryFilter::Out.keeps(Direction::In));
     }
 
     #[test]
-    fn file_names_fall_back_to_the_whole_path() {
-        assert_eq!(file_name(Path::new("/a/b/c.txt")), "c.txt");
-        assert_eq!(file_name(Path::new("/")), "/");
+    fn an_empty_password_setting_means_no_password() {
+        assert_eq!(non_empty("   "), None);
+        assert_eq!(non_empty(" s3cret "), Some("s3cret".into()));
     }
 }

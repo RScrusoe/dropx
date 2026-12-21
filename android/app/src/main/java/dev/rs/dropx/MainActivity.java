@@ -48,6 +48,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
@@ -92,6 +94,9 @@ public class MainActivity extends Activity {
     private TextView empty;
     private TextView primary;
     private TextView paste;
+    private LinearLayout clipCard;
+    private TextView clipText;
+    private TextView clipOpen;
     private BaseAdapter adapter;
 
     private final Runnable ticker = new Runnable() {
@@ -211,6 +216,29 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         inset.setMargins(dp(16), 0, dp(16), 0);
         root.addView(filter, inset);
+
+        clipCard = new LinearLayout(this);
+        clipCard.setOrientation(LinearLayout.HORIZONTAL);
+        clipCard.setGravity(Gravity.CENTER_VERTICAL);
+        clipCard.setPadding(dp(14), dp(8), dp(6), dp(8));
+        clipCard.setBackground(Ui.pill(this, getColor(R.color.down_fill)));
+        clipCard.setVisibility(View.GONE);
+        clipText = Ui.text(this, 14, R.color.ink);
+        clipText.setMaxLines(2);
+        clipText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        clipCard.addView(clipText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        clipOpen = Ui.button(this, "Open", R.color.on_accent, R.color.down);
+        clipOpen.setOnClickListener(v -> openClipLink());
+        clipCard.addView(clipOpen);
+        TextView clipClose = Ui.text(this, 18, R.color.muted);
+        clipClose.setText("×");
+        clipClose.setPadding(dp(12), dp(4), dp(12), dp(4));
+        clipClose.setOnClickListener(v -> clipCard.setVisibility(View.GONE));
+        clipCard.addView(clipClose);
+        LinearLayout.LayoutParams clipInset = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clipInset.setMargins(dp(16), dp(4), dp(16), dp(4));
+        root.addView(clipCard, clipInset);
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -448,9 +476,13 @@ public class MainActivity extends Activity {
     }
 
     private void renderMac() {
-        String inside = folder.equals("/") ? "" : Uri.decode(folder.substring(0, folder.length() - 1));
         String root = sharedFolder.isEmpty() ? "Shared folder" : sharedFolder;
-        location.setText(folder.equals("/") ? "Folder on Mac: " + root : "‹  " + root + inside);
+        long mounts = entries.stream().filter(e -> e.folder).count();
+        if (!folder.equals("/")) {
+            location.setText("‹  " + Uri.decode(folder.substring(0, folder.length() - 1)));
+        } else {
+            location.setText(mounts > 1 ? mounts + " shared folders on your Mac" : "Folder on Mac: " + root);
+        }
 
         long files = shown.stream().filter(e -> !e.folder).count();
         long bytes = shown.stream().filter(e -> !e.folder).mapToLong(e -> e.size).sum();
@@ -786,6 +818,35 @@ public class MainActivity extends Activity {
         else render();
     }
 
+    private static final Pattern LINK = Pattern.compile("https?://[^\\s<>\"']+");
+
+    private static String firstLink(String text) {
+        Matcher m = LINK.matcher(text);
+        return m.find() ? m.group() : null;
+    }
+
+    /** New text from the Mac lands on the clipboard, with the text shown and a link ready to open. */
+    private void offerClip(String text) {
+        if (text.equals(Server.prefs(this).getString("clipSeen", ""))) return;
+        Server.prefs(this).edit().putString("clipSeen", text).apply();
+        getSystemService(ClipboardManager.class)
+                .setPrimaryClip(ClipData.newPlainText("dropx", text));
+        toast("Text from your Mac copied to the clipboard");
+        clipText.setText(text);
+        clipOpen.setVisibility(Objects.isNull(firstLink(text)) ? View.GONE : View.VISIBLE);
+        clipCard.setVisibility(View.VISIBLE);
+    }
+
+    private void openClipLink() {
+        String link = firstLink(clipText.getText().toString());
+        if (Objects.isNull(link)) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link)));
+        } catch (ActivityNotFoundException e) {
+            toast("No app can open that link");
+        }
+    }
+
     private void refresh() {
         if (disconnected) return;
         Server server = Server.load(this);
@@ -796,11 +857,13 @@ public class MainActivity extends Activity {
         boolean wantsName = sharedFolder.isEmpty();
         new Thread(() -> {
             MacFiles.Listing listing = null;
+            String clip = "";
             String trouble = "";
             boolean reached = true;
             boolean refused = false;
             try {
                 listing = MacFiles.list(server, path);
+                clip = MacFiles.clipboard(server);
             } catch (MacFiles.Refused e) {
                 trouble = e.getMessage();
                 refused = true;
@@ -813,6 +876,7 @@ public class MainActivity extends Activity {
             String message = trouble;
             boolean ok = reached;
             boolean denied = refused;
+            String fromMac = clip;
             main.post(() -> {
                 if (request != generation || disconnected) return;
                 refreshing = false;
@@ -831,6 +895,7 @@ public class MainActivity extends Activity {
                 }
                 arrange();
                 if (!ok && !searched) find();
+                if (!fromMac.isEmpty()) offerClip(fromMac);
                 render();
             });
         }).start();

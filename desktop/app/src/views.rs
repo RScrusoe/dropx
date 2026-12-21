@@ -1,11 +1,15 @@
 //! Every visual piece. Views read state and return elements; no IO happens here.
 
 use std::path::Path;
+use std::rc::Rc;
 
-use rune::{Cx, DragItem, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{
+    Align, Cx, DragItem, El, FileDialogOptions, GrowthSpec, ScrollSpec, Side, Tx, col, el, row,
+    text, text_input,
+};
 
 use crate::icons::{self, glyph};
-use crate::state::{Action, State, Tab, Tone, epoch_now};
+use crate::state::{Action, MenuTarget, State, Tab, Tone, epoch_now};
 use crate::theme::{countdown, human_time, layout};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -35,6 +39,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(footer(s));
     if s.show_qr {
         root = root.child(qr_overlay(s));
+    }
+    if s.menu.is_some() {
+        root = root.child(context_menu(s));
     }
     root
 }
@@ -79,7 +86,17 @@ fn header(s: &State) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| s.apply(Action::ToggleServer, tx));
 
     let address = if running {
-        text(s.address()).font(t.mono()).color(t.text_secondary)
+        row()
+            .key("header-address")
+            .role("button")
+            .label("Server address, click to copy")
+            .h(26.0)
+            .px(6.0)
+            .radius(6.0)
+            .hover(t.hover)
+            .focusable(true)
+            .child(text(s.address()).font(t.mono()).color(t.text_secondary))
+            .on_press_tx(|s: &mut State, tx: &mut Tx| s.apply(Action::CopyUrl, tx))
     } else {
         text("Start the server to get an address for your phone")
             .font(t.small())
@@ -192,34 +209,52 @@ fn sidebar(s: &State) -> El {
     for folder in &s.config.folders {
         let active = *folder == s.dir || s.dir.starts_with(folder);
         let path = folder.clone();
-        folders = folders.child(
-            row()
-                .key(format!("folder-{}", folder.display()))
-                .h(28.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(7.0)
-                .fill(if active {
-                    t.selection
-                } else {
-                    t.surface.alpha(0.0)
-                })
-                .hover(t.hover)
-                .child(glyph(
-                    &icons::FOLDER,
-                    13.0,
-                    if active { t.accent } else { t.text_muted },
-                ))
-                .child(text(short_path(folder)).font(t.small()).color(if active {
-                    t.text
-                } else {
-                    t.text_secondary
-                }))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                    s.apply(Action::SwitchFolder(path.clone()), tx)
-                }),
-        );
+        let remove = folder.clone();
+        let menu = folder.clone();
+        let mut chip = row()
+            .key(format!("folder-{}", folder.display()))
+            .h(28.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(7.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .fill(if active {
+                t.selection
+            } else {
+                t.surface.alpha(0.0)
+            })
+            .hover(t.hover)
+            .child(glyph(
+                &icons::FOLDER,
+                13.0,
+                if active { t.accent } else { t.text_muted },
+            ))
+            .child(
+                text(short_path(folder))
+                    .font(t.small())
+                    .color(if active { t.text } else { t.text_secondary })
+                    .single_line(),
+            )
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.apply(Action::SwitchFolder(path.clone()), tx)
+            })
+            .on_secondary_press(move |s: &mut State, point, tx: &mut Tx| {
+                s.apply(
+                    Action::OpenMenu(MenuTarget::Folder(menu.clone()), point.x, point.y),
+                    tx,
+                )
+            });
+        if s.config.folders.len() > 1 {
+            chip = chip.child(row_button(
+                s,
+                &format!("folder-remove-{}", folder.display()),
+                &icons::CLOSE,
+                Action::RemoveFolder(remove),
+            ));
+        }
+        folders = folders.child(row().w_full().gap(2.0).center_y().child(chip));
     }
 
     col()
@@ -333,17 +368,28 @@ fn files(s: &State) -> El {
     let t = s.theme;
     let entries = s.visible_entries();
     let count = entries.len();
+    // Rows are built by index from this list, so only the visible ones cost layout.
+    let rows: Rc<Vec<dropx_core::Entry>> = Rc::new(entries.into_iter().cloned().collect());
     let mut list = col().key("file-list").w_full().gap(1.0);
-    if entries.is_empty() {
+    if count == 0 {
         list = list.child(empty_state(
             s,
             "No files yet",
             "Send something from your phone, or drop a file above.",
             "◌",
         ));
-    }
-    for entry in entries {
-        list = list.child(file_row(s, entry));
+    } else {
+        let keys = rows.clone();
+        let items = rows.clone();
+        list = list
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                layout::ROW + 1.0,
+                move |_: &State, i| std::borrow::Cow::Owned(format!("file-{}", keys[i].name)),
+                move |s: &State, i| file_row(s, &items[i]),
+            )
+            .virtual_rows_version((s.dir.clone(), s.sort.title(), s.search.text.clone(), count));
     }
 
     let mut toolbar = row()
@@ -494,6 +540,7 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
     let trash = path.clone();
     let drag = path.clone();
     let dbl = path.clone();
+    let ctx = path.clone();
     let selected = s.selected.contains(&e.path);
     let icon: &'static rune::Icon = if e.is_dir {
         &icons::FOLDER
@@ -525,7 +572,19 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
         .hover(t.hover)
         .press(t.press)
         .drag_out(move |_: &State| Some(DragItem::new().file(drag.clone())))
-        .child(
+        .child(if s.select_mode {
+            let mut box_ = el()
+                .size(20.0, 20.0)
+                .radius(10.0)
+                .border(1.5, if selected { t.accent } else { t.card_border })
+                .center();
+            if selected {
+                box_ = box_
+                    .fill(t.accent)
+                    .child(glyph(&icons::CHECK, 11.0, t.accent_text));
+            }
+            box_
+        } else {
             el().size(26.0, 26.0)
                 .radius(7.0)
                 .fill(if e.is_dir { t.hover } else { t.card })
@@ -534,8 +593,8 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
                     icon,
                     14.0,
                     if e.is_dir { t.accent } else { t.text_secondary },
-                )),
-        )
+                ))
+        })
         .child(
             col()
                 .gap(1.0)
@@ -549,7 +608,9 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
                 )
                 .child(text(meta).font(t.tiny()).color(t.text_muted)),
         )
-        .child(
+        .child(if s.select_mode {
+            el()
+        } else {
             row()
                 .gap(2.0)
                 .child(row_button(
@@ -569,11 +630,17 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
                     &format!("row-trash-{}", e.name),
                     &icons::TRASH,
                     Action::Trash(trash),
-                )),
-        )
+                ))
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| s.apply(Action::Select(path.clone()), tx))
         .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.apply(Action::Open(dbl.clone()), tx)
+        })
+        .on_secondary_press(move |s: &mut State, point, tx: &mut Tx| {
+            s.apply(
+                Action::OpenMenu(MenuTarget::File(ctx.clone()), point.x, point.y),
+                tx,
+            )
         })
 }
 
@@ -582,15 +649,26 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
 fn history(s: &State) -> El {
     let t = s.theme;
     let mut list = col().key("history-list").w_full().gap(2.0);
-    if s.history.is_empty() {
+    let any = s
+        .history
+        .iter()
+        .any(|e| s.history_filter.keeps(e.direction));
+    if !any {
         list = list.child(empty_state(
             s,
-            "No transfers yet",
+            match s.history_filter {
+                crate::state::HistoryFilter::All => "No transfers yet",
+                crate::state::HistoryFilter::In => "Nothing received yet",
+                crate::state::HistoryFilter::Out => "Nothing sent yet",
+            },
             "Files sent or received will show up here.",
             "↕",
         ));
     }
     for (i, entry) in s.history.iter().enumerate() {
+        if !s.history_filter.keeps(entry.direction) {
+            continue;
+        }
         let (badge, color) = match entry.direction {
             dropx_core::Direction::In => ("IN", t.success),
             dropx_core::Direction::Out => ("OUT", t.accent),
@@ -640,7 +718,13 @@ fn history(s: &State) -> El {
                     &format!("history-reveal-{i}"),
                     &icons::EYE,
                     Action::RevealHistory(i),
-                )),
+                ))
+                .on_secondary_press(move |s: &mut State, point, tx: &mut Tx| {
+                    s.apply(
+                        Action::OpenMenu(MenuTarget::History(i), point.x, point.y),
+                        tx,
+                    )
+                }),
         );
     }
     col()
@@ -655,6 +739,40 @@ fn history(s: &State) -> El {
                 .center_y()
                 .child(text("Transfer history").font(t.title()).color(t.text))
                 .child(el().grow(1.0))
+                .children(
+                    [
+                        crate::state::HistoryFilter::All,
+                        crate::state::HistoryFilter::In,
+                        crate::state::HistoryFilter::Out,
+                    ]
+                    .map(|filter| {
+                        let active = s.history_filter == filter;
+                        row()
+                            .key(format!("history-filter-{}", filter.title()))
+                            .role("button")
+                            .label(format!("Show {}", filter.title()))
+                            .h(24.0)
+                            .px(9.0)
+                            .center()
+                            .radius(6.0)
+                            .fill(if active {
+                                t.selection
+                            } else {
+                                t.surface.alpha(0.0)
+                            })
+                            .hover(t.hover)
+                            .focusable(true)
+                            .child(text(filter.title()).font(t.small()).color(if active {
+                                t.text
+                            } else {
+                                t.text_muted
+                            }))
+                            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                                s.apply(Action::SetHistoryFilter(filter), tx)
+                            })
+                    }),
+                )
+                .child(el().w(8.0))
                 .child(button(
                     s,
                     "history-clear",
@@ -700,6 +818,12 @@ fn clipboard(s: &State) -> El {
             }
             col()
                 .gap(8.0)
+                .on_secondary_press(|s: &mut State, point, tx: &mut Tx| {
+                    s.apply(
+                        Action::OpenMenu(MenuTarget::Clipboard, point.x, point.y),
+                        tx,
+                    )
+                })
                 .child(text(file_label(path)).font(t.tiny()).color(t.text_muted))
                 .child(
                     col()
@@ -727,13 +851,17 @@ fn clipboard(s: &State) -> El {
         .child(card(
             s,
             "From the phone",
-            col().gap(8.0).w_full().child(from_phone).child(button(
-                s,
-                "clip-refresh",
-                "Check again",
-                Action::RefreshClip,
-                Kind::Ghost,
-            )),
+            col()
+                .gap(8.0)
+                .w_full()
+                .child(from_phone)
+                .child(row().child(button(
+                    s,
+                    "clip-refresh",
+                    "Check again",
+                    Action::RefreshClip,
+                    Kind::Ghost,
+                ))),
         ))
         .child(card(
             s,
@@ -765,7 +893,7 @@ fn clipboard(s: &State) -> El {
                             Kind::Primary,
                         ))
                         .child(
-                            text("Saved as a text file in the shared folder")
+                            text("Your phone copies it to its clipboard")
                                 .font(t.tiny())
                                 .color(t.text_muted),
                         ),
@@ -797,7 +925,7 @@ fn settings(s: &State) -> El {
                 }))
                 .child(field(
                     s,
-                    "Stop after idle minutes (0 = never)",
+                    "Idle minutes (0 = never)",
                     &s.settings_idle,
                     "10",
                     |s| &mut s.settings_idle,
@@ -809,24 +937,25 @@ fn settings(s: &State) -> El {
                     "optional",
                     |s| &mut s.settings_password,
                 ))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(button(
-                            s,
-                            "settings-save",
-                            "Save",
-                            Action::SaveSettings,
-                            Kind::Primary,
-                        ))
-                        .child(button(
+                .child({
+                    let mut actions = row().gap(6.0).child(button(
+                        s,
+                        "settings-save",
+                        "Save",
+                        Action::SaveSettings,
+                        Kind::Primary,
+                    ));
+                    if s.is_running() {
+                        actions = actions.child(button(
                             s,
                             "settings-stop",
                             "Stop server",
                             Action::StopServer,
                             Kind::Secondary,
-                        )),
-                ),
+                        ));
+                    }
+                    actions
+                }),
         ))
         .child(card(
             s,
@@ -854,14 +983,7 @@ fn settings(s: &State) -> El {
                             Action::RemoveFolder(path),
                             Kind::Ghost,
                         ))
-                }))
-                .child(button(
-                    s,
-                    "settings-phone-stop",
-                    "Stop the server from the phone",
-                    Action::RequestStopFromPhone,
-                    Kind::Ghost,
-                )),
+                })),
         ))
         .child(card(
             s,
@@ -877,7 +999,11 @@ fn settings(s: &State) -> El {
                 .child(button(
                     s,
                     "settings-theme",
-                    "Switch",
+                    if s.theme.dark {
+                        "Use light"
+                    } else {
+                        "Use dark"
+                    },
                     Action::ToggleTheme,
                     Kind::Ghost,
                 )),
@@ -920,12 +1046,15 @@ fn field(
 ) -> El {
     let t = s.theme;
     col()
+        .w_full()
+        .min_w(0.0)
         .gap(4.0)
-        .child(text(label).font(t.tiny()).color(t.text_muted))
+        .child(text(label).font(t.tiny()).color(t.text_muted).wrap())
         .child(
             text_input(edit, t.body())
                 .placeholder(placeholder, t.text_muted)
                 .single_line()
+                .w_full()
                 .h(30.0)
                 .px(8.0)
                 .radius(7.0)
@@ -939,21 +1068,142 @@ fn field(
 
 // ---------------------------------------------------------------- overlays
 
+// ---------------------------------------------------------------- context menu
+
+struct MenuRow {
+    label: String,
+    action: Action,
+    danger: bool,
+}
+
+impl MenuRow {
+    fn new(label: impl Into<String>, action: Action) -> MenuRow {
+        MenuRow {
+            label: label.into(),
+            action,
+            danger: false,
+        }
+    }
+
+    fn danger(mut self) -> MenuRow {
+        self.danger = true;
+        self
+    }
+}
+
+fn menu_rows(s: &State, target: &MenuTarget) -> Vec<MenuRow> {
+    match target {
+        MenuTarget::File(path) => {
+            let is_dir = s.entries.iter().any(|e| &e.path == path && e.is_dir);
+            vec![
+                MenuRow::new(
+                    if is_dir { "Open folder" } else { "Open" },
+                    Action::Open(path.clone()),
+                ),
+                MenuRow::new("Reveal in Finder", Action::Reveal(path.clone())),
+                MenuRow::new("Copy path", Action::CopyPath(path.clone())),
+                MenuRow::new("Select", Action::Select(path.clone())),
+                MenuRow::new("Move to Trash", Action::Trash(path.clone())).danger(),
+            ]
+        }
+        MenuTarget::Folder(path) => {
+            let mut rows = vec![
+                MenuRow::new("Show this folder", Action::SwitchFolder(path.clone())),
+                MenuRow::new("Copy path", Action::CopyPath(path.clone())),
+            ];
+            if s.config.folders.len() > 1 {
+                rows.push(
+                    MenuRow::new("Stop sharing", Action::RemoveFolder(path.clone())).danger(),
+                );
+            }
+            rows
+        }
+        MenuTarget::History(i) => vec![
+            MenuRow::new("Open", Action::OpenHistory(*i)),
+            MenuRow::new("Reveal in Finder", Action::RevealHistory(*i)),
+        ],
+        MenuTarget::Clipboard => {
+            let mut rows = Vec::new();
+            if let Some((_, content)) = &s.clipboard_in {
+                rows.push(MenuRow::new("Copy to Mac", Action::CopyFromPhone));
+                if let Some(link) = first_link(content) {
+                    rows.push(MenuRow::new("Open link", Action::OpenLink(link)));
+                }
+            }
+            rows.push(MenuRow::new("Check again", Action::RefreshClip));
+            rows
+        }
+    }
+}
+
+fn context_menu(s: &State) -> El {
+    let t = s.theme;
+    let Some(menu) = &s.menu else {
+        return el();
+    };
+    let rows = menu_rows(s, &menu.target);
+    let anchor = "menu-anchor";
+    let mut surface = col()
+        .key("menu-surface")
+        .role("menu")
+        .items_stretch()
+        .w(210.0)
+        .padding(4.0)
+        .gap(1.0)
+        .radius(9.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(6.0, 18.0, t.shadow.alpha(0.5));
+    for (i, item) in rows.into_iter().enumerate() {
+        let action = item.action;
+        surface = surface.child(
+            row()
+                .key(format!("menu-item-{i}"))
+                .role("menuitem")
+                .label(item.label.clone())
+                .w_full()
+                .h(28.0)
+                .px(9.0)
+                .center_y()
+                .gap(8.0)
+                .radius(5.0)
+                .hover(t.hover)
+                .press(t.press)
+                .focusable(true)
+                .child(text(item.label).font(t.small()).color(if item.danger {
+                    t.danger
+                } else {
+                    t.text
+                }))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    s.apply(action.clone(), tx);
+                }),
+        );
+    }
+    col()
+        .key("menu-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            el().key("menu-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(|s: &mut State| s.menu = None),
+        )
+        .child(el().key(anchor).absolute(menu.x, menu.y).size(0.0, 0.0))
+        .child(surface.anchored_fit(anchor, Side::Bottom, Align::Start, 2.0))
+}
+
 fn qr_overlay(s: &State) -> El {
     let t = s.theme;
     let rows = s.qr_rows();
     // Always dark modules on light paper: an inverted code is much less reliable for cameras.
     let ink = t.qr_ink;
     let paper = t.qr_paper;
-    let mut grid = col().gap(2.0).padding(10.0).radius(8.0).fill(paper);
+    let mut grid = col().gap(0.0).padding(24.0).radius(4.0).fill(paper);
     for line in &rows {
-        let mut r = row().gap(2.0);
+        let mut r = row().gap(0.0);
         for dark in line {
-            r = r.child(
-                el().size(5.0, 5.0)
-                    .radius(1.0)
-                    .fill(if *dark { ink } else { paper }),
-            );
+            r = r.child(el().size(6.0, 6.0).fill(if *dark { ink } else { paper }));
         }
         grid = grid.child(r);
     }
@@ -962,7 +1212,6 @@ fn qr_overlay(s: &State) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(t.shadow.alpha(0.55))
-        .modal(true, |s: &mut State| s.show_qr = false)
         .child(
             col()
                 .padding(22.0)
@@ -971,10 +1220,24 @@ fn qr_overlay(s: &State) -> El {
                 .fill(t.surface)
                 .border(1.0, t.card_border)
                 .center()
-                .child(text("Scan to connect").font(t.title()).color(t.text))
+                .modal(true, |s: &mut State| s.show_qr = false)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text("Scan to connect").font(t.title()).color(t.text))
+                        .child(el().grow(1.0))
+                        .child(row_button(
+                            s,
+                            "qr-close",
+                            &icons::CLOSE,
+                            Action::ShowQr(false),
+                        )),
+                )
                 .child(grid)
                 .child(
-                    text(format!("http://{}", s.address()))
+                    text(format!("http://{}/", s.address()))
                         .font(t.mono())
                         .color(t.text_secondary),
                 )

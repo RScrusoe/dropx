@@ -82,16 +82,17 @@ fn the_clipboard_tab_sends_text_to_the_phone() {
     click(&mut rt, "nav-Clipboard");
     rt.state.clipboard_out = TextEdit::new("a link from the Mac");
     click(&mut rt, "clip-send");
-    let sent: Vec<_> = std::fs::read_dir(&shared)
-        .unwrap()
-        .filter_map(std::result::Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().starts_with("clipboard-"))
-        .collect();
-    assert_eq!(sent.len(), 1, "one text file landed in the shared folder");
+    let published = rt.state.paths.info_dir().join("clip.txt");
     assert_eq!(
-        std::fs::read_to_string(sent[0].path()).unwrap(),
+        std::fs::read_to_string(&published).unwrap(),
         "a link from the Mac"
     );
+    let visible: Vec<_> = std::fs::read_dir(&shared)
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(visible.is_empty(), "nothing is added to the shared folder");
 }
 
 #[test]
@@ -115,6 +116,50 @@ fn cmd_k_opens_the_qr_and_escape_closes_it() {
         rt.find("qr-overlay").is_none(),
         "Escape dismisses the sheet"
     );
+}
+
+#[test]
+fn clicking_outside_the_qr_sheet_closes_it() {
+    let (mut rt, _, _temp) = app("qr-outside");
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt.key(KeyEvent {
+        key: Key::Command('k'),
+        mods: Mods::default(),
+    });
+    rt.frame(0.1);
+    assert!(rt.find("qr-overlay").is_some(), "the QR sheet is up");
+    rt.pointer_down(10.0, 10.0);
+    rt.pointer_up(10.0, 10.0);
+    rt.frame(0.2);
+    assert!(
+        !rt.state.show_qr,
+        "a press on the scrim dismisses the sheet"
+    );
+    assert!(rt.find("qr-overlay").is_none());
+}
+
+#[test]
+fn right_clicking_a_file_opens_its_menu() {
+    let (mut rt, shared, _temp) = app("menu");
+    std::fs::write(shared.join("one.txt"), "1").unwrap();
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    click(&mut rt, "files-refresh");
+    let (x, y) = rt.find("file-one.txt").expect("the file row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.1);
+    assert!(
+        rt.find("menu-surface").is_some(),
+        "right-click opens the menu"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.2);
+    assert!(rt.find("menu-surface").is_none(), "Escape closes it");
 }
 
 #[test]

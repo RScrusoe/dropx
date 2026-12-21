@@ -34,6 +34,14 @@ fn scene_qr(s: &mut State) {
     });
     s.show_qr = true;
 }
+fn scene_menu(s: &mut State) {
+    let folder = s.config.primary_folder();
+    s.menu = Some(state::Menu {
+        x: 180.0,
+        y: 230.0,
+        target: state::MenuTarget::Folder(folder),
+    });
+}
 fn scene_select(s: &mut State) {
     s.select_mode = true;
     for e in &s.entries {
@@ -54,6 +62,7 @@ fn main() {
             ("settings", scene_settings),
             ("qr", scene_qr),
             ("select", scene_select),
+            ("menu", scene_menu),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -107,7 +116,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.search = rune::TextEdit::new("");
         }
         (Key::Escape, _) => {
-            if s.show_qr {
+            if s.menu.is_some() {
+                s.menu = None;
+            } else if s.show_qr {
                 s.apply(Action::ShowQr(false), tx);
             } else if s.select_mode {
                 s.apply(Action::ToggleSelectMode, tx);

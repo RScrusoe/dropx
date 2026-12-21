@@ -11,7 +11,7 @@ From `desktop/`:
 ```bash
 ./scripts/run.sh                    # prepare Rune, build debug, open the app
 ./scripts/bootstrap.sh              # release build
-./scripts/install.sh                # ~/.local/bin/dropx-app (+ --app for Dropx.app)
+./scripts/install.sh --app --icon assets/Dropx.icns   # ~/.local/bin/dropx-app + Dropx.app
 ./scripts/package.sh                # dist/dropx-1.0.0-macos-arm64.tar.gz
 ```
 
@@ -81,7 +81,7 @@ The window is a header (server pill, address, Copy / QR / Open / Stop), a sideba
 | `dropx apk [--install]` | Show the embedded APK, or install it over USB with `adb`. |
 | `dropx install` | Copy this binary to `~/.local/bin/dropx`. |
 
-Options for `start`/`serve`: `--port N` (default 3923), `--idle MINUTES` (default 10, 0 = never), `--password PASSWORD` (also `DROPX_PASSWORD`).
+Options for `start`/`serve`: `--port N` (default 3923), `--idle MINUTES` (default 10, 0 = never), `--password PASSWORD` (also `DROPX_PASSWORD`). Anything after `--` goes to copyparty unchanged, e.g. `dropx start ~/x -- --no-crt`.
 
 ### Phone app
 

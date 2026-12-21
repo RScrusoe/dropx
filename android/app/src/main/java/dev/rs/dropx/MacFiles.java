@@ -54,6 +54,17 @@ final class MacFiles {
         }
     }
 
+    /** The Mac's latest clipboard text, published at /.dropx/clip.txt. Empty when there is none. */
+    static String clipboard(Server server) throws IOException {
+        HttpURLConnection c = server.open("/.dropx/clip.txt");
+        try {
+            if (c.getResponseCode() != 200) return "";
+            return Server.readBody(c);
+        } finally {
+            c.disconnect();
+        }
+    }
+
     /** The shared folder's path on the Mac, published by the dropx command. Empty if the server was started another way. */
     static String sharedFolder(Server server) {
         try {

@@ -388,6 +388,15 @@ pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
     } else {
         opts.port
     };
+    // Starting a second server would overwrite the running one's state and
+    // then die on the busy port, leaving `status` describing a server that
+    // isn't the one answering.
+    if let ServerStatus::Running(state) = status(paths) {
+        return Err(Error::Msg(format!(
+            "dropx is already running on port {} (pid {}); stop it first with dropx stop",
+            state.port, state.pid
+        )));
+    }
 
     let info = paths.info_dir();
     fs::create_dir_all(&info)?;

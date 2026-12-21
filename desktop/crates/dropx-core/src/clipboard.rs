@@ -2,18 +2,16 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::{Config, Paths};
-use crate::fsops;
 use crate::{Error, Result};
 
-/// File names this Mac put into the shared folder, so they are not mistaken
-/// for something the phone sent.
+/// Names of clipboard files older versions left in a shared folder, so they
+/// are not mistaken for something the phone sent.
 const SENT_FILE: &str = "sent.json";
-const MAX_SENT: usize = 1000;
 
 pub fn copy_text(text: &str) -> Result<()> {
     require_macos()?;
@@ -48,15 +46,13 @@ fn require_macos() -> Result<()> {
     }
 }
 
-/// Writes text into the primary shared folder as a timestamped file, for the
-/// phone to download.
+/// Publishes text at `/.dropx/clip.txt`, where the phone app reads it and puts
+/// it on its clipboard.
 pub fn send_clipboard(paths: &Paths, text: &str) -> Result<PathBuf> {
-    let folder = Config::load(paths).primary_folder();
-    fs::create_dir_all(&folder)?;
-    let name = format!("clipboard-{}.txt", timestamp());
-    let target = fsops::unique_path(&folder, &name);
+    let info = paths.info_dir();
+    fs::create_dir_all(&info)?;
+    let target = info.join("clip.txt");
     fs::write(&target, text)?;
-    mark_sent(paths, &target)?;
     Ok(target)
 }
 
@@ -100,27 +96,6 @@ pub fn newest_text_from_phone(paths: &Paths) -> Result<Option<(PathBuf, String)>
     Ok(Some((path, text)))
 }
 
-fn timestamp() -> String {
-    match Command::new("date").arg("+%Y%m%d-%H%M%S").output() {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                return text;
-            }
-            fallback_timestamp()
-        }
-        _ => fallback_timestamp(),
-    }
-}
-
-fn fallback_timestamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs())
-        .unwrap_or(0);
-    format!("{secs}")
-}
-
 fn sent_file(paths: &Paths) -> PathBuf {
     paths.home.join(SENT_FILE)
 }
@@ -132,31 +107,13 @@ fn load_sent(paths: &Paths) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn mark_sent(paths: &Paths, file: &Path) -> Result<()> {
-    let Some(name) = file.file_name() else {
-        return Ok(());
-    };
-    let name = name.to_string_lossy().into_owned();
-    let mut names = load_sent(paths);
-    if names.contains(&name) {
-        return Ok(());
-    }
-    names.push(name);
-    if names.len() > MAX_SENT {
-        names.drain(..names.len() - MAX_SENT);
-    }
-    paths.ensure()?;
-    fs::write(sent_file(paths), serde_json::to_string(&names)?)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
     #[test]
-    fn clipboard_files_are_unique_and_skipped_by_the_phone_reader() {
+    fn the_clipboard_is_published_beside_the_phone_info() {
         let temp = TempDir::new("clipboard");
         let paths = temp.paths();
         let folder = temp.path().join("shared");
@@ -168,14 +125,7 @@ mod tests {
         config.save(&paths).unwrap();
 
         let first = send_clipboard(&paths, "hello").unwrap();
-        assert!(first.starts_with(&folder));
-        assert!(
-            first
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("clipboard-")
-        );
+        assert_eq!(first, paths.info_dir().join("clip.txt"));
         assert_eq!(fs::read_to_string(&first).unwrap(), "hello");
 
         fs::write(folder.join("from-phone.txt"), "phone text").unwrap();
