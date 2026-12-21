@@ -1032,29 +1032,67 @@ fn settings(s: &State) -> El {
         .child(card(
             s,
             "Phone app",
-            row()
+            col()
+                .w_full()
                 .gap(8.0)
-                .center_y()
                 .child(
-                    text("Install the APK, or open the web UI in any browser")
-                        .font(t.small())
-                        .color(t.text_secondary),
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text("Install the APK, or open the web UI in any browser")
+                                .font(t.small())
+                                .color(t.text_secondary)
+                                .wrap()
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(button(
+                            s,
+                            "settings-apk",
+                            "Save APK",
+                            Action::DownloadApk,
+                            Kind::Ghost,
+                        ))
+                        .child(button(
+                            s,
+                            "settings-web",
+                            "Open web UI",
+                            Action::OpenWeb,
+                            Kind::Ghost,
+                        )),
                 )
-                .child(el().grow(1.0))
-                .child(button(
-                    s,
-                    "settings-apk",
-                    "Save APK",
-                    Action::DownloadApk,
-                    Kind::Ghost,
-                ))
-                .child(button(
-                    s,
-                    "settings-web",
-                    "Open web UI",
-                    Action::OpenWeb,
-                    Kind::Ghost,
-                )),
+                .child(
+                    row()
+                        .w_full()
+                        .h(28.0)
+                        .px(8.0)
+                        .gap(8.0)
+                        .center_y()
+                        .radius(7.0)
+                        .fill(t.bg)
+                        .border(1.0, t.card_border)
+                        .child(
+                            text(if s.is_running() {
+                                format!("http://{}/", s.address())
+                            } else {
+                                "Start sharing to get the phone link".to_string()
+                            })
+                            .font(t.mono())
+                            .color(if s.is_running() { t.text } else { t.text_muted })
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .single_line(),
+                        )
+                        .child(button(
+                            s,
+                            "settings-copy-link",
+                            "Copy",
+                            Action::CopyUrl,
+                            Kind::Ghost,
+                        )),
+                ),
         ))
 }
 
