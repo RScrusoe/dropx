@@ -15,6 +15,8 @@ use crate::theme::{countdown, human_time, layout};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.theme;
     cx.reduced_motion(false);
+    // One ring for every focusable control, in the app's accent.
+    cx.focus_ring(2.0, 1.0, t.accent.alpha(0.6));
     let body = match s.tab {
         Tab::Files => files(s),
         Tab::History => history(s),
