@@ -380,38 +380,47 @@ fn files(s: &State) -> El {
     let rows: Rc<Vec<dropx_core::Entry>> = Rc::new(entries.into_iter().cloned().collect());
     let mut list = col().key("file-list").w_full().gap(1.0);
     if count == 0 {
-        list = list.child(match &s.folder_error {
-            Some(problem) => col()
-                .w_full()
-                .py(26.0)
-                .gap(8.0)
-                .center()
-                .child(text("⚠").font(t.big_number()).color(t.danger))
-                .child(
-                    text("This folder is not readable")
-                        .font(t.body_medium())
-                        .color(t.text),
-                )
-                .child(
-                    text(problem.clone())
-                        .font(t.small())
-                        .color(t.text_muted)
-                        .max_w(460.0)
-                        .wrap(),
-                )
-                .child(button(
-                    s,
-                    "folder-retry",
-                    "Try again",
-                    Action::Refresh,
-                    Kind::Secondary,
-                )),
-            None => empty_state(
+        list = list.child(if s.search_all && !s.search.text.is_empty() {
+            empty_state(
                 s,
-                "No files yet",
-                "Send something from your phone, or drop a file above.",
-                "◌",
-            ),
+                "No match in your shared folders",
+                "Try part of a name, without the path.",
+                "⌕",
+            )
+        } else {
+            match &s.folder_error {
+                Some(problem) => col()
+                    .w_full()
+                    .py(26.0)
+                    .gap(8.0)
+                    .center()
+                    .child(text("⚠").font(t.big_number()).color(t.danger))
+                    .child(
+                        text("This folder is not readable")
+                            .font(t.body_medium())
+                            .color(t.text),
+                    )
+                    .child(
+                        text(problem.clone())
+                            .font(t.small())
+                            .color(t.text_muted)
+                            .max_w(460.0)
+                            .wrap(),
+                    )
+                    .child(button(
+                        s,
+                        "folder-retry",
+                        "Try again",
+                        Action::Refresh,
+                        Kind::Secondary,
+                    )),
+                None => empty_state(
+                    s,
+                    "No files yet",
+                    "Send something from your phone, or drop a file above.",
+                    "◌",
+                ),
+            }
         });
     } else {
         let keys = rows.clone();
@@ -433,11 +442,19 @@ fn files(s: &State) -> El {
         .center_y()
         .child(button(s, "files-up", "↑", Action::Up, Kind::Ghost))
         .child(
-            text(short_path(&s.dir))
-                .font(t.body_medium())
-                .color(t.text)
-                .max_w(320.0)
-                .shrink(),
+            text(if s.search_all && !s.search.text.is_empty() {
+                format!(
+                    "Searching {} shared folder{}",
+                    s.config.folders.len(),
+                    if s.config.folders.len() == 1 { "" } else { "s" }
+                )
+            } else {
+                short_path(&s.dir)
+            })
+            .font(t.body_medium())
+            .color(t.text)
+            .max_w(320.0)
+            .shrink(),
         )
         .child(el().grow(1.0))
         .child(
@@ -454,6 +471,21 @@ fn files(s: &State) -> El {
                 .caret(t.text, t.selection)
                 .on_edit(|s: &mut State| &mut s.search),
         )
+        .child(if s.search_all || !s.search.text.is_empty() {
+            button(
+                s,
+                "files-search-all",
+                if s.search_all {
+                    "Search this folder"
+                } else {
+                    "Search all folders"
+                },
+                Action::ToggleSearchAll,
+                Kind::Ghost,
+            )
+        } else {
+            el()
+        })
         .child(button(
             s,
             "files-refresh",
@@ -524,9 +556,13 @@ fn files(s: &State) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(format!("{count} item{}", if count == 1 { "" } else { "s" }))
-                        .font(t.tiny())
-                        .color(t.text_muted),
+                    text(if s.search_all && !s.search.text.is_empty() {
+                        format!("{count} match{}", if count == 1 { "" } else { "es" })
+                    } else {
+                        format!("{count} item{}", if count == 1 { "" } else { "s" })
+                    })
+                    .font(t.tiny())
+                    .color(t.text_muted),
                 )
                 .child(el().grow(1.0))
                 .child(

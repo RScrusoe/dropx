@@ -187,10 +187,89 @@ fn epoch_secs(time: Option<std::time::SystemTime>) -> u64 {
         .unwrap_or(0)
 }
 
+/// How deep a search goes before giving up on a tree.
+const SEARCH_DEPTH: usize = 12;
+
+/// Entries under `roots` whose name contains `needle`, case-insensitively,
+/// skipping dotfiles and hidden folders. Stops at `limit` matches. Folders
+/// report 0 bytes: a search does not walk every subtree twice.
+pub fn search(roots: &[PathBuf], needle: &str, limit: usize) -> Vec<Entry> {
+    let needle = needle.to_lowercase();
+    let mut found = Vec::new();
+    if needle.is_empty() || limit == 0 {
+        return found;
+    }
+    let mut stack: Vec<(PathBuf, usize)> = roots.iter().map(|root| (root.clone(), 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > SEARCH_DEPTH {
+            continue;
+        }
+        let Ok(items) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in items.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            let path = item.path();
+            let is_dir = meta.is_dir();
+            if name.to_lowercase().contains(&needle) {
+                found.push(Entry {
+                    name,
+                    path: path.clone(),
+                    is_dir,
+                    bytes: if is_dir { 0 } else { meta.len() },
+                    modified: epoch_secs(meta.modified().ok()),
+                });
+                if found.len() >= limit {
+                    found.sort_by(|a, b| {
+                        b.is_dir
+                            .cmp(&a.is_dir)
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+                    return found;
+                }
+            }
+            if is_dir {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    found.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+
+    #[test]
+    fn search_finds_nested_names_and_skips_hidden() {
+        let temp = TempDir::new("search");
+        let root = temp.path().join("root");
+        fs::create_dir_all(root.join("deep/deeper")).unwrap();
+        fs::write(root.join("Report Final.txt"), "x").unwrap();
+        fs::write(root.join("deep/report-draft.md"), "y").unwrap();
+        fs::write(root.join("deep/deeper/other.txt"), "z").unwrap();
+        fs::write(root.join("deep/.hidden-report.txt"), "no").unwrap();
+        fs::create_dir_all(root.join(".secret")).unwrap();
+        fs::write(root.join(".secret/report.txt"), "no").unwrap();
+
+        let hits = search(std::slice::from_ref(&root), "report", 10);
+        let names: Vec<&str> = hits.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Report Final.txt", "report-draft.md"]);
+        assert_eq!(search(&[root], "report", 1).len(), 1);
+        assert!(search(&[], "report", 10).is_empty());
+    }
 
     #[test]
     fn unique_names_never_collide() {

@@ -69,6 +69,10 @@ fn scene_menu_file(s: &mut State) {
         });
     }
 }
+fn scene_search_all(s: &mut State) {
+    s.search = rune::TextEdit::new("friends");
+    s.search_all = true;
+}
 fn scene_keys(s: &mut State) {
     s.show_keys = true;
 }
@@ -130,6 +134,7 @@ fn main() {
             ("folder-error", scene_folder_error),
             ("preview", scene_preview),
             ("keys", scene_keys),
+            ("search-all", scene_search_all),
             ("light", scene_light),
             ("light-settings", scene_light_settings),
             ("light-qr", scene_light_qr),

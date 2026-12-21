@@ -113,6 +113,7 @@ pub enum Action {
     Refresh,
     Select(PathBuf),
     ToggleSelectMode,
+    ToggleSearchAll,
     SelectAll,
     ClearSelection,
     CopySelected,
@@ -187,6 +188,9 @@ pub struct State {
     pub selected: HashSet<PathBuf>,
     pub select_mode: bool,
     pub search: TextEdit,
+    pub search_all: bool,
+    pub search_hits: Vec<Entry>,
+    search_for: Option<String>,
     pub sort: Sort,
     pub history: Vec<HistoryEntry>,
     pub history_filter: HistoryFilter,
@@ -235,6 +239,9 @@ impl State {
             selected: HashSet::new(),
             select_mode: false,
             search: TextEdit::new(""),
+            search_all: false,
+            search_hits: Vec::new(),
+            search_for: None,
             sort: Sort::Newest,
             history: Vec::new(),
             history_filter: HistoryFilter::All,
@@ -313,6 +320,9 @@ impl State {
 
     pub fn visible_entries(&self) -> Vec<&Entry> {
         let needle = self.search.text.to_lowercase();
+        if self.search_all && !needle.is_empty() {
+            return self.search_hits.iter().collect();
+        }
         let mut list: Vec<&Entry> = self
             .entries
             .iter()
@@ -328,6 +338,22 @@ impl State {
             Sort::Size => list.sort_by_key(|e| std::cmp::Reverse(e.bytes)),
         }
         list
+    }
+
+    /// Re-runs the all-folders search when its query changed. Bounded, so
+    /// typing stays cheap even over a big tree.
+    fn sync_search(&mut self) {
+        let needle = self.search.text.to_lowercase();
+        if !self.search_all || needle.is_empty() {
+            self.search_hits.clear();
+            self.search_for = None;
+            return;
+        }
+        if self.search_for.as_deref() == Some(needle.as_str()) {
+            return;
+        }
+        self.search_hits = fsops::search(&self.config.folders, &needle, 500);
+        self.search_for = Some(needle);
     }
 
     pub fn toast(&mut self, message: impl Into<String>, tone: Tone) {
@@ -509,6 +535,7 @@ impl State {
         match action {
             Action::Tick(now) => {
                 self.now = now;
+                self.sync_search();
                 if self.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.toast = None;
                 }
@@ -575,6 +602,9 @@ impl State {
                 self.restart_if_sharing("Folder removed");
             }
             Action::Navigate(path) => {
+                self.search_all = false;
+                self.search_hits.clear();
+                self.search_for = None;
                 self.dir = path;
                 self.selected.clear();
                 self.first_scan = true;
@@ -594,6 +624,8 @@ impl State {
                 self.status = server::status(&self.paths);
                 self.reload_entries();
                 self.reload_history();
+                self.search_for = None;
+                self.sync_search();
                 self.toast("Refreshed", Tone::Info);
             }
             Action::Select(path) => {
@@ -656,6 +688,11 @@ impl State {
                 }
             }
             Action::SetHistoryFilter(filter) => self.history_filter = filter,
+            Action::ToggleSearchAll => {
+                self.search_all = !self.search_all;
+                self.search_for = None;
+                self.sync_search();
+            }
             Action::OpenMenu(target, x, y) => {
                 self.menu = Some(Menu { x, y, target });
             }
