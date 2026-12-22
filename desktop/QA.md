@@ -20,7 +20,7 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Focus rings are drawn in the app accent, and Tab order was checked by scripted keys
 - [ ] Full keyboard navigation (Tab order, focus rings) checked end to end
 - [x] Accessibility labels on icon-only controls
-- [ ] Window remembers size/position
+- [ ] Window remembers size/position (the framework exposes no window events)
 
 ## Mac app: sharing
 
@@ -90,6 +90,8 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Files sent by this Mac are not read back as incoming
 - [x] Long text is capped in the view
 - [x] Mac → phone publishes the text at `/.dropx/clip.txt`; the app copies it to the phone clipboard and offers Open for a link
+- [x] Phone → Mac lands in `/.dropx-ctl/clip/` with history, never in a shared folder
+- [x] Clipboard traffic is kept out of the transfer history
 - [~] The clipboard inbox on a real phone (built, not verified on a device)
 - [x] Right-click menu on clipboard items (Copy to Mac, Open link, Check again)
 
@@ -104,9 +106,20 @@ Legend: **[x]** done and verified · **[~]** done, not verified on a real phone 
 - [x] Labels wrap instead of clipping at narrow widths
 - [ ] Show the APK and web links as copyable text
 
+## Quitting and processes
+
+- [x] The GUI's server is owned by its pid; quitting stops copyparty (verified: port closed within ~6 s, no processes left)
+- [x] Supervisor signals copyparty's whole process group and escalates to SIGKILL after 5 s
+- [x] `dropx stop` also kills a copyparty that ignored SIGTERM
+- [ ] Red-button close checked by hand on the installed app
+
 ## Phone app (Android)
 
 - [x] Connect automatically, or type address + password
+- [x] Header mark is the two-way arrow logo, not a letter
+- [x] Adaptive launcher icon (background, foreground, monochrome)
+- [x] Left insets are consistent (16dp) and touch targets reach 48dp
+- [x] Clipboard from the Mac is a card with history; tapping a row copies it
 - [x] Remember recent addresses, disconnect
 - [x] Send files, background upload with resume
 - [x] Browse the Mac's folders, download files and folders with resume
