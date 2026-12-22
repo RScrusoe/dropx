@@ -2,11 +2,40 @@
 
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-/// The Mac's LAN address: en0, then en1, then whatever the routing table
-/// says, then loopback.
+/// The last answer. Finding the address spawns `ipconfig`, and the window
+/// asks for it many times a second.
+static CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+const CACHE_FOR: Duration = Duration::from_secs(30);
+
+/// The Mac's LAN address, cached for a few seconds because finding it means
+/// starting processes: en0, then en1, then the routing table, then loopback.
 pub fn lan_address() -> String {
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((at, address)) = cell.lock().ok().and_then(|c| c.clone())
+        && at.elapsed() < CACHE_FOR
+    {
+        return address;
+    }
+    let address = find_lan_address();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((Instant::now(), address.clone()));
+    }
+    address
+}
+
+/// Drops the cached address, e.g. after the server starts on a new network.
+pub fn forget_lan_address() {
+    if let Some(cell) = CACHE.get()
+        && let Ok(mut guard) = cell.lock()
+    {
+        *guard = None;
+    }
+}
+
+fn find_lan_address() -> String {
     for interface in ["en0", "en1"] {
         if let Some(ip) = command_output("ipconfig", &["getifaddr", interface]) {
             let ip = ip.trim();

@@ -110,11 +110,32 @@ pub fn parse_log_line(line: &str) -> Option<(String, Direction)> {
         _ => return None,
     };
     let path = target.split('?').next().unwrap_or("").trim();
-    let name = percent_decode(path.rsplit('/').next().unwrap_or(""));
+    let name = clean_name(&percent_decode(path.rsplit('/').next().unwrap_or("")));
     if name.is_empty() {
         return None;
     }
     Some((name, direction))
+}
+
+/// up2k sometimes logs a chunk description instead of a path segment, as
+/// `' json={'hash': …, 'name': 'real name.txt', …}`. The real name is inside.
+fn clean_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for marker in ["'name':", "\"name\":"] {
+        if let Some(pos) = trimmed.find(marker) {
+            let after = trimmed[pos + marker.len()..].trim_start();
+            let mut chars = after.chars();
+            if let Some(quote) = chars.next()
+                && (quote == '\'' || quote == '"')
+            {
+                let rest = &after[1..];
+                if let Some(end) = rest.find(quote) {
+                    return rest[..end].trim().to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Records the transfers found in a whole log, skipping ones already in the
@@ -238,6 +259,13 @@ mod tests {
             None
         );
         assert_eq!(parse_log_line("random text"), None);
+        // up2k logs a chunk description as the path segment now and then.
+        assert_eq!(
+            parse_log_line(
+                "16:44:43.820 127.0.0.1 62657  LOG: PUT  /copyparty/' json={'hash': '1 chunks', 'name': 'text 2026-12-22 19.50.54.txt', 'lmod': 1797949254, 'size': 50}"
+            ),
+            Some(("text 2026-12-22 19.50.54.txt".to_string(), Direction::In))
+        );
     }
 
     #[test]

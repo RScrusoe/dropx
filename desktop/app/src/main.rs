@@ -142,6 +142,7 @@ fn main() {
         ],
         poll: Some(poll),
         on_key: Some(on_key),
+        setup: Some(State::setup),
         ..AppSpec::new("dropx", theme::layout::WINDOW, State::init, views::view)
     };
     rune::App::new(spec)
@@ -153,10 +154,9 @@ fn main() {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let changed = s.toast.is_some() || s.is_running();
     s.apply(Action::Tick(now), tx);
     s.sync_title(tx);
-    changed
+    s.take_changed()
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {

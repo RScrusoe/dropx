@@ -3,11 +3,13 @@
 //! `start` runs this binary again in a hidden `_serve` mode:
 //!
 //! ```text
-//! dropx _serve --port PORT --idle MINUTES --folder FOLDER [--folder ...] [-- EXTRA...]
+//! dropx _serve --port PORT --idle MINUTES [--owner PID] --folder FOLDER [--folder ...] [-- EXTRA...]
 //! ```
 //!
 //! with the password in `DROPX_PASSWORD`. The app's entry point dispatches
-//! `_serve` to [`serve_foreground`] after parsing those arguments.
+//! `_serve` to [`serve_foreground`] after parsing those arguments. `--owner`
+//! names the process that asked for the server (the GUI app); when it exits,
+//! the supervisor stops copyparty and itself.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -92,9 +94,30 @@ fn command_of(pid: u32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Starts the detached supervisor and waits until the port accepts
-/// connections.
+/// The owner counts as alive only while a dropx process still has its pid:
+/// after the app exits the pid can be reused by something else.
+fn owner_alive(pid: u32) -> bool {
+    command_of(pid).is_some_and(|command| command.contains("dropx"))
+}
+
+/// Starts the detached supervisor owned by this process and waits until the
+/// port accepts connections. The supervisor stops when this process exits, so
+/// a GUI app that is closed or crashes leaves nothing behind.
 pub fn start(paths: &Paths, opts: &ServerOptions) -> Result<ServerState> {
+    start_with_owner(paths, opts, Some(std::process::id()))
+}
+
+/// Starts the detached supervisor without an owner: it keeps running until
+/// stopped, like `dropx start` from a terminal.
+pub fn start_unowned(paths: &Paths, opts: &ServerOptions) -> Result<ServerState> {
+    start_with_owner(paths, opts, None)
+}
+
+fn start_with_owner(
+    paths: &Paths,
+    opts: &ServerOptions,
+    owner: Option<u32>,
+) -> Result<ServerState> {
     paths.ensure()?;
     let config = Config::load(paths);
     let folders = if opts.folders.is_empty() {
@@ -128,6 +151,9 @@ pub fn start(paths: &Paths, opts: &ServerOptions) -> Result<ServerState> {
         .arg(port.to_string())
         .arg("--idle")
         .arg(opts.idle_minutes.to_string());
+    if let Some(owner) = owner {
+        command.arg("--owner").arg(owner.to_string());
+    }
     for folder in &folders {
         command.arg("--folder").arg(folder);
     }
@@ -224,10 +250,12 @@ pub fn stop(paths: &Paths, port: Option<u16>) -> Result<bool> {
         terminate(state.pid);
         stopped = true;
     }
+    let mut groups: Vec<u32> = Vec::new();
     for port in &ports {
         for pid in pids_listening(*port) {
             if command_of(pid).is_some_and(|command| command.contains("copyparty")) {
-                terminate(pid);
+                signal_group("-TERM", pid);
+                groups.push(pid);
                 stopped = true;
             }
         }
@@ -241,6 +269,12 @@ pub fn stop(paths: &Paths, port: Option<u16>) -> Result<bool> {
             thread::sleep(Duration::from_millis(200));
         }
     }
+    // A server that ignored SIGTERM must not survive as an orphan.
+    for pid in groups {
+        if group_alive(pid) {
+            signal_group("-KILL", pid);
+        }
+    }
     remove_state(paths)?;
     Ok(stopped)
 }
@@ -251,6 +285,41 @@ fn remove_state(paths: &Paths) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Stops copyparty's whole process group, escalating to SIGKILL if it is
+/// still there after a few seconds. A child that ignores SIGTERM (or one of
+/// its own children holding the output pipe) must not keep the supervisor
+/// alive after the app is gone.
+fn stop_child(pid: u32) {
+    signal_group("-TERM", pid);
+    thread::spawn(move || {
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(100));
+            if !group_alive(pid) {
+                return;
+            }
+        }
+        signal_group("-KILL", pid);
+    });
+}
+
+fn signal_group(signal: &str, pgid: u32) {
+    let _ = Command::new("kill")
+        .arg(signal)
+        .arg("--")
+        .arg(format!("-{pgid}"))
+        .status();
+}
+
+fn group_alive(pgid: u32) -> bool {
+    Command::new("kill")
+        .arg("-0")
+        .arg("--")
+        .arg(format!("-{pgid}"))
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 fn terminate(pid: u32) {
@@ -370,9 +439,10 @@ fn mount_names(folders: &[PathBuf]) -> Vec<String> {
 }
 
 /// Runs copyparty as a child in this process and stops it when nothing has
-/// been transferred for a while, when the phone asks it to stop, or when it
-/// exits on its own. Its output is mirrored to stdout.
-pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
+/// been transferred for a while, when the phone asks it to stop, when the
+/// owner process exits, or when it exits on its own. Its output is mirrored
+/// to stdout.
+pub fn serve_foreground(paths: &Paths, opts: &ServerOptions, owner: Option<u32>) -> Result<()> {
     paths.ensure()?;
     let config = Config::load(paths);
     let folders = if opts.folders.is_empty() {
@@ -406,7 +476,10 @@ pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
 
     let ctl = paths.ctl_dir();
     fs::create_dir_all(&ctl)?;
-    clear_dir(&ctl)?;
+    // Only the stop request goes stale; clipboard entries the phone left
+    // here are history and stay across restarts.
+    let _ = fs::remove_file(ctl.join("stop"));
+    fs::create_dir_all(crate::clipboard::incoming_clip_dir(paths))?;
     fs::create_dir_all(paths.home.join("hist"))?;
 
     let script = runtime::copyparty_script(paths)?;
@@ -428,6 +501,13 @@ pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Its own group, so stopping it also stops anything it spawned without
+    // taking the supervisor down first.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = command.spawn()?;
     let child_pid = child.id();
 
@@ -456,7 +536,15 @@ pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
         let ctl = ctl.clone();
         let idle_minutes = opts.idle_minutes;
         thread::spawn(move || {
-            watch(child_pid, port, &ctl, idle_minutes, &done, &last_used);
+            watch(
+                child_pid,
+                port,
+                &ctl,
+                idle_minutes,
+                owner,
+                &done,
+                &last_used,
+            );
         })
     };
 
@@ -496,13 +584,14 @@ pub fn serve_foreground(paths: &Paths, opts: &ServerOptions) -> Result<()> {
     Ok(())
 }
 
-/// One second is enough to notice the phone's stop file; idle checks run
-/// every five seconds like the Python version.
+/// One second is enough to notice the phone's stop file or a dead owner;
+/// idle checks run every five seconds like the Python version.
 fn watch(
     child_pid: u32,
     port: u16,
     ctl: &Path,
     idle_minutes: u64,
+    owner: Option<u32>,
     done: &AtomicBool,
     last_used: &AtomicU64,
 ) {
@@ -511,8 +600,10 @@ fn watch(
     let mut last_probe = Instant::now();
     let mut known_activity = last_used.load(Ordering::Relaxed);
     tracker.touch(Duration::from_secs(known_activity));
+    let mut seconds = 0u64;
     while !done.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(1000));
+        seconds += 1;
         if done.load(Ordering::Relaxed) {
             return;
         }
@@ -520,7 +611,14 @@ fn watch(
             println!("dropx: stopped from the phone");
             // Let copyparty answer the PUT that wrote the file.
             thread::sleep(Duration::from_secs(2));
-            terminate(child_pid);
+            stop_child(child_pid);
+            return;
+        }
+        // Checking the owner spawns `ps`; every few seconds is plenty to
+        // notice a quit, and this loop runs for the whole session.
+        if seconds.is_multiple_of(5) && owner_gone(owner, owner_alive) {
+            println!("dropx: the app that started the server is gone; stopping");
+            stop_child(child_pid);
             return;
         }
         if idle_minutes == 0 {
@@ -543,33 +641,29 @@ fn watch(
         received = current;
         if tracker.should_stop(now) {
             println!("dropx: stopped after {idle_minutes} minutes without a transfer");
-            terminate(child_pid);
+            stop_child(child_pid);
             return;
         }
     }
 }
 
+/// True when an owner was given and its process is gone. A server started
+/// from a terminal has no owner and never stops this way.
+fn owner_gone(owner: Option<u32>, is_alive: impl Fn(u32) -> bool) -> bool {
+    owner.is_some_and(|pid| pid != 0 && !is_alive(pid))
+}
+
+/// Whether the phone asked the server to stop. Only regular files count:
+/// `clip/` holds clipboard entries and is not a request.
 fn ctl_has_files(dir: &Path) -> bool {
     fs::read_dir(dir)
         .map(|items| {
-            items
-                .flatten()
-                .any(|item| !item.file_name().to_string_lossy().starts_with('.'))
+            items.flatten().any(|item| {
+                let name = item.file_name().to_string_lossy().into_owned();
+                !name.starts_with('.') && item.file_type().is_ok_and(|kind| kind.is_file())
+            })
         })
         .unwrap_or(false)
-}
-
-fn clear_dir(dir: &Path) -> Result<()> {
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let path = item.path();
-        if item.file_type()?.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
 }
 
 fn spawn_mirror<R: Read + Send + 'static>(stream: R) -> thread::JoinHandle<()> {
@@ -898,6 +992,14 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_owner_stops_the_server_but_a_live_one_does_not() {
+        assert!(!owner_gone(Some(42), |pid| pid == 42));
+        assert!(owner_gone(Some(7), |pid| pid == 42));
+        assert!(!owner_gone(None, |_| false));
+        assert!(!owner_gone(Some(0), |_| false));
+    }
+
+    #[test]
     fn a_transfer_line_keeps_the_server_alive() {
         let mut tracker = IdleTracker::new(1);
         tracker.touch(Duration::ZERO);
@@ -984,7 +1086,7 @@ mod tests {
             extra: Vec::new(),
         };
         let serve_paths = paths.clone();
-        let handle = thread::spawn(move || serve_foreground(&serve_paths, &opts));
+        let handle = thread::spawn(move || serve_foreground(&serve_paths, &opts, None));
         let mut listening = false;
         for _ in 0..100 {
             if net::listening(port) {

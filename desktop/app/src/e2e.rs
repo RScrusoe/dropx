@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use dropx_core::{Config, Paths};
+use dropx_core::{Config, Paths, ServerState, ServerStatus};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 use crate::state::{State, Tab};
@@ -241,4 +241,32 @@ fn switching_to_history_keeps_the_tab_and_shows_the_empty_state() {
     click(&mut rt, "nav-History");
     assert_eq!(rt.state.tab, Tab::History);
     assert!(rt.find("history").is_some());
+}
+
+#[test]
+fn a_running_server_repaints_only_when_the_tick_finds_something() {
+    let (mut rt, shared, _temp) = app("poll");
+    rt.poll = Some(crate::poll);
+    rt.state.status = ServerStatus::Running(ServerState {
+        pid: 0,
+        port: 3923,
+        folders: Vec::new(),
+        idle_minutes: 0,
+        password: false,
+        started: 0,
+    });
+    rt.frame(0.0);
+    let base = rt.stats.commits;
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    assert_eq!(
+        rt.stats.commits, base,
+        "frames between ticks rebuild nothing"
+    );
+    rt.frame(0.6);
+    assert_eq!(rt.stats.commits, base, "an idle tick rebuilds nothing");
+    std::fs::write(shared.join("late.txt"), "x").unwrap();
+    rt.frame(1.1);
+    assert!(rt.stats.commits > base, "a file arriving updates the view");
 }

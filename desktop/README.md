@@ -39,7 +39,9 @@ The window is a header (server pill, address, Copy / QR / Open / Stop), a sideba
 - **Share:** one click starts the bundled copyparty. The header shows the address your phone should use; **Copy** puts it on the clipboard and **QR** shows a scannable code.
 - **Files:** the shared folders are browsable on the Mac too. Drop files on the zone to put them in the shared folder for the phone. Rows can be opened, revealed in Finder, moved to Trash, multi-selected, searched and sorted. Drag a row out to Finder or another app.
 - **History:** every sent and received item, with open/reveal and a clear button. Incoming files are noticed while the server runs.
-- **Clipboard:** paste text or a link for the phone, or copy the newest text the phone sent. Links get an **Open link** button.
+- **Clipboard:** paste text or a link for the phone, or copy the newest text the phone sent. Links get an **Open link** button, and the last eight texts the phone sent stay listed with **Copy** each.
+
+Clipboard text is an asset, not a file in your shared folders: the Mac publishes entries under `~/.dropx/info/clip/` (`index.json` plus one text file each), served read-only at `/.dropx/clip/`; the phone puts text for the Mac under `~/.dropx/ctl/clip/`, served writable at `/.dropx-ctl/clip/`. Nothing appears in a folder listing.
 - **Settings:** port, idle minutes, an optional password for this run, dark/light theme, saving the APK, and opening the web UI.
 - **Idle shutdown:** after 10 idle minutes the server stops (0 minutes disables it). The sidebar counts down; transfers extend it.
 
@@ -99,7 +101,9 @@ Everything is under `~/.dropx` (override with `DROPX_HOME`), mode 700:
 | `history.jsonl` | Sent/received items (capped at about 2000). |
 | `hist/` | copyparty's own index, deliberately outside the shared folder. |
 | `runtime/` | copyparty and the APK extracted from the binary. |
-| `sent.json` | Clipboard files this Mac sent, so they are not read back as incoming. |
+| `sent.json` | Clipboard files older versions sent into a shared folder, so they are not read back as incoming. |
+| `info/clip/` | Clipboard entries for the phone: `index.json` and one text file each. |
+| `ctl/clip/` | Clipboard entries from the phone, newest first. |
 | `info/`, `ctl/` | Folder info for the phone and the phone's stop request. |
 
 The shared folders themselves are wherever you point them. Passwords are kept only for the running server and are never written to disk.

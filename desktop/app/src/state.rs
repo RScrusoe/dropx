@@ -2,12 +2,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dropx_core::{
     Config, Direction, Entry, HistoryEntry, Paths, ServerOptions, ServerState, ServerStatus,
     clipboard, fsops, history, net, qr, runtime, server,
 };
+use rune::runtime::Waker;
 use rune::{TextEdit, Tx};
 
 use crate::theme::{Theme, human_time};
@@ -176,6 +178,41 @@ pub struct Menu {
     pub target: MenuTarget,
 }
 
+/// A start/stop running off the UI thread; the result arrives on `rx`.
+struct ServerJob {
+    kind: ServerJobKind,
+    rx: Receiver<ServerDone>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerJobKind {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServerJobKind {
+    fn label(self) -> &'static str {
+        match self {
+            ServerJobKind::Start => "Starting…",
+            ServerJobKind::Stop => "Stopping…",
+            ServerJobKind::Restart => "Restarting…",
+        }
+    }
+
+    /// Whether the server runs once this job is done.
+    fn ends_running(self) -> bool {
+        self != ServerJobKind::Stop
+    }
+}
+
+/// What a background server job produced.
+enum ServerDone {
+    Started(dropx_core::Result<ServerState>),
+    Stopped(dropx_core::Result<bool>),
+    Restarted(dropx_core::Result<ServerState>, String),
+}
+
 pub struct State {
     pub paths: Paths,
     pub config: Config,
@@ -210,6 +247,19 @@ pub struct State {
     pub settings_password: TextEdit,
     known: HashSet<PathBuf>,
     first_scan: bool,
+    /// The start/stop running off the UI thread, if one is.
+    server_job: Option<ServerJob>,
+    /// A restart asked for while a server job was in flight.
+    restart_after: Option<String>,
+    /// Opens the web UI once a start asked for by "Open" completes.
+    open_after_start: bool,
+    /// Wakes the event loop when a background job finishes.
+    waker: Option<Waker>,
+    /// Something the view shows changed since the last `poll` drained it.
+    changed: bool,
+    last_status: f64,
+    history_log_pos: u64,
+    last_clip: f64,
 }
 
 pub fn epoch_now() -> u64 {
@@ -261,6 +311,14 @@ impl State {
             settings_password: TextEdit::new(""),
             known: HashSet::new(),
             first_scan: true,
+            server_job: None,
+            restart_after: None,
+            open_after_start: false,
+            waker: None,
+            changed: false,
+            last_status: 0.0,
+            history_log_pos: 0,
+            last_clip: 0.0,
             config: cfg,
             paths,
         };
@@ -269,9 +327,27 @@ impl State {
         s
     }
 
+    /// Gives the state the event loop's waker, so a finished background job can
+    /// wake `poll` to drain it. `AppSpec::setup`.
+    pub fn setup(state: &mut State, waker: Waker) {
+        state.waker = Some(waker);
+    }
+
+    /// Whether a start/stop is in flight, and the progress label for it.
+    pub fn server_busy(&self) -> Option<&'static str> {
+        self.server_job.as_ref().map(|job| job.kind.label())
+    }
+
+    /// Whether the last tick changed anything the view shows. `poll` drains it.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
     /// Keeps the window title in step with the server without re-setting it every frame.
     pub fn sync_title(&mut self, tx: &mut Tx) {
-        let title = if self.is_running() {
+        let title = if let Some(job) = &self.server_job {
+            format!("dropx · {}", job.kind.label())
+        } else if self.is_running() {
             format!("dropx · {}", self.address())
         } else {
             "dropx".to_string()
@@ -341,19 +417,21 @@ impl State {
     }
 
     /// Re-runs the all-folders search when its query changed. Bounded, so
-    /// typing stays cheap even over a big tree.
-    fn sync_search(&mut self) {
+    /// typing stays cheap even over a big tree. Returns whether the hits changed.
+    fn sync_search(&mut self) -> bool {
         let needle = self.search.text.to_lowercase();
         if !self.search_all || needle.is_empty() {
+            let had = !self.search_hits.is_empty() || self.search_for.is_some();
             self.search_hits.clear();
             self.search_for = None;
-            return;
+            return had;
         }
         if self.search_for.as_deref() == Some(needle.as_str()) {
-            return;
+            return false;
         }
         self.search_hits = fsops::search(&self.config.folders, &needle, 500);
         self.search_for = Some(needle);
+        true
     }
 
     pub fn toast(&mut self, message: impl Into<String>, tone: Tone) {
@@ -390,28 +468,55 @@ impl State {
         }
     }
 
+    /// Lists this folder only. Folder sizes are never shown, and walking every
+    /// subtree here froze the window on large folders.
     fn reload_entries(&mut self) {
-        match fsops::list_dir(&self.dir) {
-            Ok(list) => {
-                self.entries = list;
+        self.reload_entries_with(fsops::list_dir_shallow);
+    }
+
+    /// The once-a-second tick only needs names, kinds and mtimes; the
+    /// recursive folder sizes belong to user-triggered refreshes.
+    fn reload_entries_quick(&mut self) -> bool {
+        self.reload_entries_with(list_dir_for_tick)
+    }
+
+    /// True when the listing differs from what is shown, so an idle tick
+    /// does not force a repaint.
+    fn reload_entries_with(&mut self, list: fn(&Path) -> dropx_core::Result<Vec<Entry>>) -> bool {
+        match list(&self.dir) {
+            Ok(entries) => {
+                let changed = !same_entries(&self.entries, &entries);
+                self.entries = entries;
                 self.folder_error = None;
+                changed
             }
             Err(e) => {
+                let changed = !self.entries.is_empty() || self.folder_error.is_none();
                 self.entries.clear();
                 self.folder_error = Some(format!("Cannot read this folder: {e}"));
+                changed
             }
         }
     }
 
     fn reload_history(&mut self) {
-        // The log is the source of truth for network transfers; local sends were recorded already.
+        // The log is the source of truth for network transfers; local sends were
+        // recorded already. Only the part since the last read is parsed: the log
+        // grows all session and re-reading it on every arrival was quadratic.
         if let Ok(log) = std::fs::read_to_string(self.paths.log_file()) {
-            let _ = history::sync_from_log(&self.paths, &log);
+            let len = log.len() as u64;
+            if len < self.history_log_pos {
+                self.history_log_pos = 0; // the server truncates its log on start
+            }
+            if let Some(fresh) = log.get(self.history_log_pos as usize..) {
+                let _ = history::sync_from_log(&self.paths, fresh);
+                self.history_log_pos = len;
+            }
         }
         self.history = history::load(&self.paths, 200).unwrap_or_default();
     }
 
-    fn detect_incoming(&mut self) {
+    fn detect_incoming(&mut self) -> bool {
         let mut fresh = Vec::new();
         for e in &self.entries {
             if !self.known.contains(&e.path) {
@@ -423,7 +528,7 @@ impl State {
         }
         if self.first_scan {
             self.first_scan = false;
-            return;
+            return false;
         }
         let arrived = !fresh.is_empty();
         for e in fresh {
@@ -432,48 +537,151 @@ impl State {
         if arrived {
             self.reload_history();
         }
+        arrived
     }
 
-    fn start_server(&mut self) {
-        let opts = ServerOptions {
+    fn server_options(&self) -> ServerOptions {
+        ServerOptions {
             folders: self.config.folders.clone(),
             port: self.config.port,
             idle_minutes: self.config.idle_minutes,
             password: non_empty(&self.settings_password.text),
             extra: Vec::new(),
+        }
+    }
+
+    /// Runs `work` on a thread and applies its result on a later tick, so a
+    /// start or stop never freezes the window. Ignored while another job runs.
+    fn begin_server_job(
+        &mut self,
+        kind: ServerJobKind,
+        work: impl FnOnce() -> ServerDone + Send + 'static,
+        tx: &mut Tx,
+    ) {
+        if self.server_busy().is_some() {
+            return;
+        }
+        let (sender, rx) = mpsc::channel();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let done = work();
+            let _ = sender.send(done);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.server_job = Some(ServerJob { kind, rx });
+        self.sync_title(tx);
+    }
+
+    fn start_server(&mut self, tx: &mut Tx) {
+        if self.server_busy().is_some() {
+            return;
+        }
+        let paths = self.paths.clone();
+        let opts = self.server_options();
+        self.begin_server_job(
+            ServerJobKind::Start,
+            move || ServerDone::Started(server::start(&paths, &opts)),
+            tx,
+        );
+    }
+
+    fn stop_server(&mut self, tx: &mut Tx) {
+        if self.server_busy().is_some() {
+            return;
+        }
+        self.restart_after = None;
+        let paths = self.paths.clone();
+        let port = self.config.port;
+        self.begin_server_job(
+            ServerJobKind::Stop,
+            move || ServerDone::Stopped(server::stop(&paths, Some(port))),
+            tx,
+        );
+    }
+
+    fn restart_server(&mut self, message: &str, tx: &mut Tx) {
+        if let Some(job) = &self.server_job {
+            if job.kind.ends_running() {
+                self.restart_after = Some(message.to_string());
+            } else {
+                self.toast(message, Tone::Info);
+            }
+            return;
+        }
+        let paths = self.paths.clone();
+        let opts = self.server_options();
+        let port = self.config.port;
+        let message = message.to_string();
+        self.begin_server_job(
+            ServerJobKind::Restart,
+            move || {
+                let _ = server::stop(&paths, Some(port));
+                ServerDone::Restarted(server::start(&paths, &opts), message)
+            },
+            tx,
+        );
+    }
+
+    /// Applies a finished background job; true when there was one to apply.
+    fn drain_server_job(&mut self) -> bool {
+        let Some(job) = &self.server_job else {
+            return false;
         };
-        match server::start(&self.paths, &opts) {
-            Ok(state) => {
+        match job.rx.try_recv() {
+            Ok(done) => {
+                self.server_job = None;
+                self.finish_server_job(done);
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.server_job = None;
+                self.toast("The server task ended unexpectedly", Tone::Error);
+                true
+            }
+        }
+    }
+
+    fn finish_server_job(&mut self, done: ServerDone) {
+        match done {
+            ServerDone::Started(Ok(state)) => {
                 self.status = ServerStatus::Running(state);
                 self.toast(format!("Sharing on {}", self.address()), Tone::Success);
+                if std::mem::take(&mut self.open_after_start) {
+                    let _ = fsops::open_path(Path::new(&format!("http://{}", self.address())));
+                }
             }
-            Err(e) => {
+            ServerDone::Started(Err(e)) => {
+                self.status = ServerStatus::Stopped;
+                self.open_after_start = false;
+                self.toast(format!("Server did not start: {e}"), Tone::Error);
+            }
+            ServerDone::Stopped(Ok(true)) => {
+                self.status = ServerStatus::Stopped;
+                self.toast("Server stopped", Tone::Info);
+            }
+            ServerDone::Stopped(Ok(false)) => {
+                self.status = ServerStatus::Stopped;
+                self.toast("Nothing was running", Tone::Info);
+            }
+            ServerDone::Stopped(Err(e)) => self.toast(format!("Could not stop: {e}"), Tone::Error),
+            ServerDone::Restarted(Ok(state), message) => {
+                self.status = ServerStatus::Running(state);
+                self.toast(format!("{message} · server restarted"), Tone::Success);
+            }
+            ServerDone::Restarted(Err(e), _) => {
                 self.status = ServerStatus::Stopped;
                 self.toast(format!("Server did not start: {e}"), Tone::Error);
             }
         }
     }
 
-    fn stop_server(&mut self) {
-        match server::stop(&self.paths, Some(self.config.port)) {
-            Ok(true) => {
-                self.status = ServerStatus::Stopped;
-                self.toast("Server stopped", Tone::Info);
-            }
-            Ok(false) => {
-                self.status = ServerStatus::Stopped;
-                self.toast("Nothing was running", Tone::Info);
-            }
-            Err(e) => self.toast(format!("Could not stop: {e}"), Tone::Error),
-        }
-    }
-
     /// copyparty reads its volumes once at startup, so a folder change needs a restart.
-    fn restart_if_sharing(&mut self, message: &str) {
+    fn restart_if_sharing(&mut self, message: &str, tx: &mut Tx) {
         if self.is_running() {
-            self.stop_server();
-            self.start_server();
-            self.toast(format!("{message} · server restarted"), Tone::Success);
+            self.restart_server(message, tx);
         } else {
             self.toast(message, Tone::Info);
         }
@@ -535,24 +743,45 @@ impl State {
         match action {
             Action::Tick(now) => {
                 self.now = now;
-                self.sync_search();
+                if self.sync_search() {
+                    self.changed = true;
+                }
                 if self.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.toast = None;
+                    self.changed = true;
+                }
+                if self.drain_server_job() {
+                    self.changed = true;
+                }
+                if self.server_job.is_none()
+                    && let Some(message) = self.restart_after.take()
+                {
+                    self.restart_server(&message, tx);
+                }
+                if self.is_running() && now - self.last_tick >= 1.0 {
+                    self.last_tick = now;
+                    let was_running = self.is_running();
+                    // The supervisor owns idle shutdown; the window only needs
+                    // to notice it, so a cheap check every few seconds is enough.
+                    if now - self.last_status >= 5.0 {
+                        self.last_status = now;
+                        self.status = server::status(&self.paths);
+                    }
+                    let mut changed = self.reload_entries_quick();
+                    changed |= self.detect_incoming();
+                    if self.tab == Tab::Clipboard && now - self.last_clip >= 5.0 {
+                        self.last_clip = now;
+                        changed |= self.refresh_clip();
+                    }
+                    if was_running && !self.is_running() {
+                        self.toast("Server stopped. Share again when you need it.", Tone::Info);
+                        changed = true;
+                    }
+                    if changed {
+                        self.changed = true;
+                    }
                 }
                 if self.is_running() {
-                    if now - self.last_tick >= 1.0 {
-                        self.last_tick = now;
-                        let was_running = self.is_running();
-                        self.status = server::status(&self.paths);
-                        self.reload_entries();
-                        self.detect_incoming();
-                        if self.tab == Tab::Clipboard {
-                            self.refresh_clip();
-                        }
-                        if was_running && !self.is_running() {
-                            self.toast("Server stopped. Share again when you need it.", Tone::Info);
-                        }
-                    }
                     tx.wake_after(Duration::from_millis(700));
                 }
             }
@@ -584,22 +813,22 @@ impl State {
                 self.first_scan = true;
                 self.known.clear();
                 self.reload_entries();
-                self.restart_if_sharing("Folder shared");
+                self.restart_if_sharing("Folder shared", tx);
             }
             Action::RemoveFolder(path) => {
                 if self.config.folders.len() <= 1 {
                     self.toast("Keep at least one shared folder", Tone::Info);
-                    return;
+                } else {
+                    self.config.remove_folder(&path);
+                    let _ = self.config.save(&self.paths);
+                    if self.dir == path {
+                        self.dir = self.config.primary_folder();
+                        self.first_scan = true;
+                        self.known.clear();
+                        self.reload_entries();
+                    }
+                    self.restart_if_sharing("Folder removed", tx);
                 }
-                self.config.remove_folder(&path);
-                let _ = self.config.save(&self.paths);
-                if self.dir == path {
-                    self.dir = self.config.primary_folder();
-                    self.first_scan = true;
-                    self.known.clear();
-                    self.reload_entries();
-                }
-                self.restart_if_sharing("Folder removed");
             }
             Action::Navigate(path) => {
                 self.search_all = false;
@@ -678,13 +907,15 @@ impl State {
                 }
             }
             Action::SendPaths(paths) => self.send(paths),
-            Action::StartServer => self.start_server(),
-            Action::StopServer => self.stop_server(),
+            Action::StartServer => self.start_server(tx),
+            Action::StopServer => self.stop_server(tx),
             Action::ToggleServer => {
-                if self.is_running() {
-                    self.stop_server();
-                } else {
-                    self.start_server();
+                if self.server_busy().is_none() {
+                    if self.is_running() {
+                        self.stop_server(tx);
+                    } else {
+                        self.start_server(tx);
+                    }
                 }
             }
             Action::SetHistoryFilter(filter) => self.history_filter = filter,
@@ -725,11 +956,11 @@ impl State {
                 self.toast("Address copied", Tone::Success);
             }
             Action::OpenWeb => {
-                if !self.is_running() {
-                    self.start_server();
-                }
                 if self.is_running() {
                     let _ = fsops::open_path(Path::new(&format!("http://{}", self.address())));
+                } else if self.server_busy().is_none() {
+                    self.open_after_start = true;
+                    self.start_server(tx);
                 }
             }
             Action::OpenLog => {
@@ -754,7 +985,9 @@ impl State {
                     }
                 }
             }
-            Action::RefreshClip => self.refresh_clip(),
+            Action::RefreshClip => {
+                self.refresh_clip();
+            }
             Action::CopyFromPhone => {
                 if let Some((_, text)) = self.clipboard_in.clone() {
                     tx.copy(text);
@@ -815,10 +1048,10 @@ impl State {
                 match self.config.save(&self.paths) {
                     Ok(()) => {
                         if restart {
-                            self.stop_server();
-                            self.start_server();
+                            self.restart_server("Settings saved", tx);
+                        } else {
+                            self.toast("Settings saved", Tone::Success);
                         }
-                        self.toast("Settings saved", Tone::Success);
                     }
                     Err(e) => self.toast(format!("Could not save: {e}"), Tone::Error),
                 }
@@ -836,15 +1069,45 @@ impl State {
             Action::DismissToast => self.toast = None,
             Action::Error(e) => self.toast(e, Tone::Error),
         }
+        // Handlers don't get a poll of their own: arm the wake that lets a toast
+        // expire and a background job report back even if nothing else moves.
+        if let Some(toast) = &self.toast {
+            tx.wake_after(Duration::from_secs_f64((toast.until - self.now).max(0.05)));
+        }
+        if self.server_job.is_some() {
+            tx.wake_after(Duration::from_millis(100));
+        }
+        // Typing in the all-folders search refreshes its hits on the next tick.
+        if self.search_pending() {
+            tx.wake_after(Duration::ZERO);
+        }
     }
 
-    fn refresh_clip(&mut self) {
+    /// Whether the all-folders search has a query its hits don't answer yet.
+    fn search_pending(&self) -> bool {
+        if !self.search_all || self.search.text.is_empty() {
+            return false;
+        }
+        let needle = self.search.text.to_lowercase();
+        self.search_for.as_deref() != Some(needle.as_str())
+    }
+
+    fn refresh_clip(&mut self) -> bool {
         match clipboard::recent_texts_from_phone(&self.paths, 8) {
             Ok(found) => {
+                let changed = found.len() != self.clipboard_recent.len()
+                    || found
+                        .iter()
+                        .zip(&self.clipboard_recent)
+                        .any(|(a, b)| a.0 != b.0 || a.1 != b.1);
                 self.clipboard_in = found.first().cloned();
                 self.clipboard_recent = found;
+                changed
             }
-            Err(e) => self.toast(format!("Could not read the phone's text: {e}"), Tone::Error),
+            Err(e) => {
+                self.toast(format!("Could not read the phone's text: {e}"), Tone::Error);
+                true
+            }
         }
     }
 
@@ -872,14 +1135,69 @@ impl State {
     }
 }
 
+/// Field-by-field so an unchanged listing is one cheap pass, not a repaint.
+fn same_entries(a: &[Entry], b: &[Entry]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.name == y.name
+                && x.path == y.path
+                && x.is_dir == y.is_dir
+                && x.bytes == y.bytes
+                && x.modified == y.modified
+        })
+}
+
 fn non_empty(text: &str) -> Option<String> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// What the once-a-second reload lists. Recursive folder sizes are the costly
+/// part of `list_dir`, so the periodic path only lists this folder's entries.
+fn list_dir_for_tick(dir: &Path) -> dropx_core::Result<Vec<Entry>> {
+    fsops::list_dir_shallow(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir()
+                .join(format!("dropx-state-{name}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn state(name: &str) -> (State, Temp) {
+        let temp = Temp::new(name);
+        let paths = Paths {
+            home: temp.0.join("home"),
+        };
+        paths.ensure().unwrap();
+        let shared = temp.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        Config {
+            folders: vec![shared],
+            ..Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        (State::at(paths), temp)
+    }
 
     #[test]
     fn sort_cycles_through_its_three_orders() {
@@ -903,5 +1221,105 @@ mod tests {
     fn an_empty_password_setting_means_no_password() {
         assert_eq!(non_empty("   "), None);
         assert_eq!(non_empty(" s3cret "), Some("s3cret".into()));
+    }
+
+    #[test]
+    fn a_quiet_tick_asks_for_no_repaint() {
+        let (mut s, _temp) = state("quiet");
+        let mut tx = Tx::default();
+        s.apply(Action::Tick(1.0), &mut tx);
+        assert!(
+            !s.take_changed(),
+            "nothing moved, so no repaint is asked for"
+        );
+    }
+
+    #[test]
+    fn a_toast_asks_for_a_repaint_only_when_it_expires() {
+        let (mut s, _temp) = state("toast");
+        s.now = 0.0;
+        s.toast("Saved", Tone::Info);
+        let mut tx = Tx::default();
+        s.apply(Action::Tick(1.0), &mut tx);
+        assert!(!s.take_changed(), "the toast is still up");
+        s.apply(Action::Tick(6.0), &mut tx);
+        assert!(s.toast.is_none());
+        assert!(s.take_changed(), "the toast went away");
+    }
+
+    #[test]
+    fn a_second_server_job_is_ignored_while_one_runs() {
+        let (mut s, _temp) = state("busy");
+        let mut tx = Tx::default();
+        let (release, wait) = mpsc::channel::<()>();
+        s.begin_server_job(
+            ServerJobKind::Start,
+            move || {
+                let _ = wait.recv();
+                ServerDone::Stopped(Ok(false))
+            },
+            &mut tx,
+        );
+        s.begin_server_job(
+            ServerJobKind::Stop,
+            || ServerDone::Stopped(Ok(false)),
+            &mut tx,
+        );
+        assert_eq!(
+            s.server_busy(),
+            Some("Starting…"),
+            "the first job still owns the server"
+        );
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while s.server_busy().is_some() && std::time::Instant::now() < deadline {
+            s.apply(Action::Tick(10.0), &mut tx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            s.server_busy().is_none(),
+            "the job finished and was drained"
+        );
+    }
+
+    #[test]
+    fn a_finished_job_is_applied_on_the_next_tick() {
+        let (mut s, _temp) = state("done");
+        let mut tx = Tx::default();
+        let (sender, rx) = mpsc::channel();
+        s.server_job = Some(ServerJob {
+            kind: ServerJobKind::Stop,
+            rx,
+        });
+        sender.send(ServerDone::Stopped(Ok(true))).unwrap();
+        s.apply(Action::Tick(1.0), &mut tx);
+        assert!(s.server_busy().is_none());
+        assert_eq!(s.status, ServerStatus::Stopped);
+        let toast = s.toast.as_ref().expect("the stop is reported");
+        assert_eq!(toast.message, "Server stopped");
+        assert!(s.take_changed(), "the result repaints the window");
+    }
+
+    #[test]
+    fn every_reload_is_shallow_so_big_trees_stay_fast() {
+        let (mut s, _temp) = state("sizes");
+        let sub = s.dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.bin"), [0u8; 64]).unwrap();
+        s.reload_entries();
+        let size_of = |s: &State, name: &str| {
+            s.entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .bytes
+        };
+        assert_eq!(size_of(&s, "sub"), 0, "no subtree is walked, on any reload");
+
+        std::fs::write(sub.join("b.bin"), [0u8; 10]).unwrap();
+        std::fs::write(s.dir.join("new.txt"), "hi").unwrap();
+        s.reload_entries_quick();
+        assert_eq!(size_of(&s, "sub"), 0);
+        assert_eq!(size_of(&s, "new.txt"), 2, "new files still show up");
     }
 }

@@ -116,7 +116,7 @@ impl Args {
             if a.starts_with('-') {
                 skip = matches!(
                     a.as_str(),
-                    "--port" | "--idle" | "--password" | "-n" | "--name"
+                    "--port" | "--idle" | "--password" | "--owner" | "-n" | "--name"
                 );
                 continue;
             }
@@ -144,7 +144,7 @@ fn folders(args: &Args, paths: &Paths) -> Vec<PathBuf> {
                     given.push(expand(value));
                 }
             }
-            "--port" | "--idle" | "--password" | "-n" | "--name" => {
+            "--port" | "--idle" | "--password" | "--owner" | "-n" | "--name" => {
                 it.next();
             }
             other if other.starts_with('-') => {}
@@ -215,9 +215,10 @@ fn start(raw: &[String], foreground: bool) -> dropx_core::Result<()> {
     cfg.save(&paths)?;
 
     if foreground {
-        return server::serve_foreground(&paths, &opts);
+        let owner = args.value("--owner").and_then(|pid| pid.parse().ok());
+        return server::serve_foreground(&paths, &opts, owner);
     }
-    let state = server::start(&paths, &opts)?;
+    let state = server::start_unowned(&paths, &opts)?;
     let url = format!("http://{}:{}", net::lan_address(), state.port);
     println!(
         "Shared folders: {}",

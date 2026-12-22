@@ -22,6 +22,16 @@ pub struct Entry {
 /// Lists a directory, skipping dotfiles. Folders come first, then files by
 /// name. A folder's `bytes` is its total size, recursively.
 pub fn list_dir(dir: &Path) -> Result<Vec<Entry>> {
+    list_dir_with(dir, true)
+}
+
+/// Like [`list_dir`], same entries and order, but a folder's `bytes` is 0 and
+/// its tree is never walked: cheap even when a folder holds a lot of data.
+pub fn list_dir_shallow(dir: &Path) -> Result<Vec<Entry>> {
+    list_dir_with(dir, false)
+}
+
+fn list_dir_with(dir: &Path, measure_folders: bool) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -36,16 +46,17 @@ pub fn list_dir(dir: &Path) -> Result<Vec<Entry>> {
             name,
             path: path.clone(),
             is_dir,
-            bytes: if is_dir { dir_size(&path) } else { meta.len() },
+            bytes: match (is_dir, measure_folders) {
+                (true, true) => dir_size(&path),
+                (true, false) => 0,
+                (false, _) => meta.len(),
+            },
             modified: epoch_secs(meta.modified().ok()),
         });
     }
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    // sort_by_cached_key lowercases each name once; the comparator would
+    // allocate two strings per comparison.
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.name.clone()));
     Ok(entries)
 }
 
@@ -317,6 +328,37 @@ mod tests {
         let a = entries.iter().find(|entry| entry.name == "A.txt").unwrap();
         assert_eq!(a.bytes, 3);
         assert!(!a.is_dir);
+    }
+
+    #[test]
+    fn shallow_listing_matches_the_deep_one_without_walking_folders() {
+        let temp = TempDir::new("fsops-shallow");
+        let dir = temp.path();
+        fs::create_dir_all(dir.join("big/nested/deeper")).unwrap();
+        fs::write(dir.join("big/nested/deeper/data.bin"), [7u8; 4096]).unwrap();
+        fs::write(dir.join("big/top.txt"), [0u8; 128]).unwrap();
+        fs::create_dir(dir.join("adir")).unwrap();
+        fs::write(dir.join("small.txt"), "abc").unwrap();
+
+        let deep = list_dir(dir).unwrap();
+        let shallow = list_dir_shallow(dir).unwrap();
+        let names = |entries: &[Entry]| -> Vec<String> {
+            entries.iter().map(|entry| entry.name.clone()).collect()
+        };
+        assert_eq!(names(&deep), names(&shallow));
+        assert_eq!(names(&deep), ["adir", "big", "small.txt"]);
+
+        let bytes = |entries: &[Entry], name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .bytes
+        };
+        assert_eq!(bytes(&shallow, "big"), 0);
+        assert_eq!(bytes(&deep, "big"), 4224);
+        assert_eq!(bytes(&shallow, "small.txt"), 3);
+        assert_eq!(bytes(&deep, "small.txt"), 3);
     }
 
     #[test]

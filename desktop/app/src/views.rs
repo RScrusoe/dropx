@@ -71,7 +71,10 @@ fn main(_s: &State, body: El) -> El {
 fn header(s: &State) -> El {
     let t = s.theme;
     let running = s.is_running();
-    let (dot, label) = if running {
+    let busy = s.server_busy();
+    let (dot, label) = if let Some(what) = busy {
+        (t.warning, what)
+    } else if running {
         (t.success, "Sharing")
     } else {
         (t.control_off, "Not sharing")
@@ -138,7 +141,7 @@ fn header(s: &State) -> El {
             .child(button(
                 s,
                 "header-stop",
-                "Stop",
+                busy.unwrap_or("Stop"),
                 Action::StopServer,
                 Kind::Secondary,
             ));
@@ -146,7 +149,7 @@ fn header(s: &State) -> El {
         actions = actions.child(button(
             s,
             "header-start",
-            "Share",
+            busy.unwrap_or("Share"),
             Action::StartServer,
             Kind::Primary,
         ));
@@ -243,7 +246,7 @@ fn sidebar(s: &State) -> El {
                 text(short_path(folder))
                     .font(t.small())
                     .color(if active { t.text } else { t.text_secondary })
-                    .single_line(),
+                    .truncate_middle(),
             )
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 s.apply(Action::SwitchFolder(path.clone()), tx)
@@ -358,7 +361,8 @@ fn server_card(s: &State) -> El {
                 .child(button(
                     s,
                     "card-toggle",
-                    if running { "Stop" } else { "Start" },
+                    s.server_busy()
+                        .unwrap_or(if running { "Stop" } else { "Start" }),
                     Action::ToggleServer,
                     if running {
                         Kind::Secondary
@@ -454,6 +458,7 @@ fn files(s: &State) -> El {
             .font(t.body_medium())
             .color(t.text)
             .max_w(320.0)
+            .truncate_middle()
             .shrink(),
         )
         .child(el().grow(1.0))
@@ -461,7 +466,7 @@ fn files(s: &State) -> El {
             text_input(&s.search, t.body())
                 .key("search")
                 .placeholder("Search", t.text_muted)
-                .single_line()
+                .truncate()
                 .w(150.0)
                 .h(28.0)
                 .px(8.0)
@@ -677,7 +682,7 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
                     text(e.name.clone())
                         .font(t.body_medium())
                         .color(t.text)
-                        .single_line(),
+                        .truncate(),
                 )
                 .child(text(meta).font(t.tiny()).color(t.text_muted)),
         )
@@ -758,7 +763,7 @@ fn history(s: &State) -> El {
                             text(entry.name.clone())
                                 .font(t.body_medium())
                                 .color(t.text)
-                                .single_line(),
+                                .truncate(),
                         )
                         .child(
                             text(s.history_label(entry))
@@ -883,7 +888,12 @@ fn clipboard(s: &State) -> El {
                         tx,
                     )
                 })
-                .child(text(file_label(path)).font(t.tiny()).color(t.text_muted))
+                .child(
+                    text(format!("{} · {}", clip_when(path), clip_glimpse(content)))
+                        .font(t.tiny())
+                        .color(t.text_muted)
+                        .truncate(),
+                )
                 .child(
                     col()
                         .padding(10.0)
@@ -908,12 +918,12 @@ fn clipboard(s: &State) -> El {
                             .gap(8.0)
                             .center_y()
                             .child(
-                                text(file_label(path))
+                                text(format!("{} · {}", clip_when(path), clip_glimpse(content)))
                                     .font(t.small())
                                     .color(t.text_secondary)
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .single_line(),
+                                    .truncate(),
                             )
                             .child(button(
                                 s,
@@ -1047,7 +1057,7 @@ fn settings(s: &State) -> El {
                         actions = actions.child(button(
                             s,
                             "settings-stop",
-                            "Stop server",
+                            s.server_busy().unwrap_or("Stop server"),
                             Action::StopServer,
                             Kind::Secondary,
                         ));
@@ -1072,7 +1082,7 @@ fn settings(s: &State) -> El {
                                 .font(t.small())
                                 .color(t.text)
                                 .grow(1.0)
-                                .single_line(),
+                                .truncate(),
                         )
                         .child(button(
                             s,
@@ -1160,7 +1170,7 @@ fn settings(s: &State) -> El {
                             .color(if s.is_running() { t.text } else { t.text_muted })
                             .grow(1.0)
                             .min_w(0.0)
-                            .single_line(),
+                            .truncate(),
                         )
                         .child(button(
                             s,
@@ -1189,7 +1199,7 @@ fn field(
         .child(
             text_input(edit, t.body())
                 .placeholder(placeholder, t.text_muted)
-                .single_line()
+                .truncate()
                 .w_full()
                 .h(30.0)
                 .px(8.0)
@@ -1422,7 +1432,7 @@ fn preview_overlay(s: &State) -> El {
                                 .color(t.text)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .single_line(),
+                                .truncate(),
                         )
                         .child(
                             text(format!("{lines} lines"))
@@ -1777,6 +1787,43 @@ fn file_label(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// Clipboard entries are named after their timestamp; show when they arrived
+/// instead of the raw name, and keep a real name as it is.
+fn clip_when(path: &Path) -> String {
+    let stamp: Option<u64> = path
+        .file_stem()
+        .and_then(|stem| stem.to_string_lossy().split('-').next().map(str::to_string))
+        .and_then(|first| first.parse().ok());
+    match stamp {
+        // Phone entries are milliseconds, Mac ones seconds.
+        Some(raw) if !path.to_string_lossy().contains("clipboard-") => {
+            let secs = if raw > 10_000_000_000 {
+                raw / 1000
+            } else {
+                raw
+            };
+            let when = human_time(secs, epoch_now());
+            if when.is_empty() {
+                "just now".into()
+            } else {
+                when
+            }
+        }
+        _ => file_label(path),
+    }
+}
+
+/// A one-line glimpse of a clipboard entry.
+fn clip_glimpse(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    let flat = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= 60 {
+        return flat;
+    }
+    let cut: String = flat.chars().take(60).collect();
+    format!("{cut}…")
 }
 
 fn first_link(text: &str) -> Option<String> {
