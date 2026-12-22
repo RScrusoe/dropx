@@ -7,8 +7,10 @@ import android.net.Uri;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -90,6 +92,29 @@ final class Server {
             c.setRequestMethod("PUT");
             c.setDoOutput(true);
             c.getOutputStream().close();
+            return c.getResponseCode() < 400;
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (Objects.nonNull(c)) c.disconnect();
+        }
+    }
+
+    /** Puts text in the Mac's clipboard inbox at /.dropx-ctl/clip/&lt;stamp&gt;.txt. True if the server took it. */
+    boolean putClip(String text) {
+        HttpURLConnection c = null;
+        try {
+            c = open("/.dropx-ctl/clip/" + System.currentTimeMillis() + ".txt");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestMethod("PUT");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+            byte[] body = text.getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(body);
+            }
             return c.getResponseCode() < 400;
         } catch (IOException e) {
             return false;

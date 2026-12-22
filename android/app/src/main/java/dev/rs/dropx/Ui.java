@@ -34,9 +34,13 @@ final class Ui {
     }
 
     static RippleDrawable pill(Context c, int color) {
+        return rounded(c, color, 28);
+    }
+
+    static RippleDrawable rounded(Context c, int color, int radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
-        shape.setCornerRadius(dp(c, 28));
+        shape.setCornerRadius(dp(c, radiusDp));
         return new RippleDrawable(ColorStateList.valueOf(0x33888888), shape, null);
     }
 }

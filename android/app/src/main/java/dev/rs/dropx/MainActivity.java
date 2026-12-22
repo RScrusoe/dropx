@@ -7,15 +7,18 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.format.DateUtils;
 import android.view.Gravity;
@@ -27,29 +30,23 @@ import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONException;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
@@ -60,6 +57,7 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Entry> entries = new ArrayList<>();
     private final List<Entry> shown = new ArrayList<>();
+    private final List<MacFiles.Clip> clips = new ArrayList<>();
     private final Map<String, Entry> selected = new LinkedHashMap<>();
     private String folder = "/";
     private String sharedFolder = "";
@@ -95,8 +93,8 @@ public class MainActivity extends Activity {
     private TextView primary;
     private TextView paste;
     private LinearLayout clipCard;
-    private TextView clipText;
-    private TextView clipOpen;
+    private LinearLayout clipRows;
+    private ScrollView clipScroll;
     private BaseAdapter adapter;
 
     private final Runnable ticker = new Runnable() {
@@ -180,12 +178,16 @@ public class MainActivity extends Activity {
         tabs.setPadding(dp(16), 0, dp(16), dp(4));
         transfersTab = tab(false);
         macTab = tab(true);
-        tabs.addView(transfersTab, new LinearLayout.LayoutParams(0, dp(44), 1));
-        tabs.addView(macTab, new LinearLayout.LayoutParams(0, dp(44), 1));
+        tabs.addView(transfersTab, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(0, dp(48), 1);
+        second.setMarginStart(dp(4));
+        tabs.addView(macTab, second);
         root.addView(tabs);
 
         location = Ui.text(this, 14, R.color.ink);
-        location.setPadding(dp(20), dp(10), dp(20), dp(2));
+        location.setSingleLine(true);
+        location.setEllipsize(TextUtils.TruncateAt.START);
+        location.setPadding(dp(16), dp(10), dp(16), dp(2));
         location.setOnClickListener(v -> {
             if (!folder.equals("/")) up();
         });
@@ -218,23 +220,21 @@ public class MainActivity extends Activity {
         root.addView(filter, inset);
 
         clipCard = new LinearLayout(this);
-        clipCard.setOrientation(LinearLayout.HORIZONTAL);
-        clipCard.setGravity(Gravity.CENTER_VERTICAL);
-        clipCard.setPadding(dp(14), dp(8), dp(6), dp(8));
-        clipCard.setBackground(Ui.pill(this, getColor(R.color.down_fill)));
+        clipCard.setOrientation(LinearLayout.VERTICAL);
+        clipCard.setPadding(dp(14), dp(8), dp(14), dp(8));
+        clipCard.setBackground(Ui.rounded(this, getColor(R.color.down_fill), 14));
         clipCard.setVisibility(View.GONE);
-        clipText = Ui.text(this, 14, R.color.ink);
-        clipText.setMaxLines(2);
-        clipText.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        clipCard.addView(clipText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        clipOpen = Ui.button(this, "Open", R.color.on_accent, R.color.down);
-        clipOpen.setOnClickListener(v -> openClipLink());
-        clipCard.addView(clipOpen);
-        TextView clipClose = Ui.text(this, 18, R.color.muted);
-        clipClose.setText("×");
-        clipClose.setPadding(dp(12), dp(4), dp(12), dp(4));
-        clipClose.setOnClickListener(v -> clipCard.setVisibility(View.GONE));
-        clipCard.addView(clipClose);
+        TextView clipTitle = Ui.text(this, 12, R.color.muted);
+        clipTitle.setText("Clipboard from Mac");
+        clipTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        clipCard.addView(clipTitle);
+        clipRows = new LinearLayout(this);
+        clipRows.setOrientation(LinearLayout.VERTICAL);
+        clipScroll = new ScrollView(this);
+        clipScroll.setVerticalScrollBarEnabled(false);
+        clipScroll.addView(clipRows);
+        clipCard.addView(clipScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams clipInset = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clipInset.setMargins(dp(16), dp(4), dp(16), dp(4));
@@ -242,9 +242,11 @@ public class MainActivity extends Activity {
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(20), 0, dp(8), 0);
+        toolbar.setPadding(dp(16), 0, dp(8), 0);
         summary = Ui.text(this, 13, R.color.muted);
         summary.setFontFeatureSettings("tnum");
+        summary.setSingleLine(true);
+        summary.setEllipsize(TextUtils.TruncateAt.END);
         toolbar.addView(summary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         firstAction = action(toolbar, v -> {
             if (!showingMac) {
@@ -272,20 +274,41 @@ public class MainActivity extends Activity {
     }
 
     private void buildHeader(LinearLayout root) {
-        TextView brand = Ui.text(this, 30, R.color.ink);
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        brandRow.setPadding(dp(16), dp(10), dp(16), dp(2));
+
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_mark);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mark.setPadding(dp(3), dp(3), dp(3), dp(3));
+        GradientDrawable badge = new GradientDrawable();
+        badge.setColor(getColor(R.color.brand));
+        badge.setCornerRadius(dp(7));
+        mark.setBackground(badge);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        brandRow.addView(mark, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        TextView brand = Ui.text(this, 20, R.color.ink);
         brand.setText("dropx");
-        brand.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
-        brand.setLetterSpacing(-0.03f);
-        brand.setPadding(dp(20), dp(12), dp(20), 0);
-        root.addView(brand);
+        brand.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        brand.setLetterSpacing(-0.02f);
+        LinearLayout.LayoutParams brandGap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brandGap.setMarginStart(dp(8));
+        brandRow.addView(brand, brandGap);
+        root.addView(brandRow);
 
         LinearLayout connection = new LinearLayout(this);
         connection.setGravity(Gravity.CENTER_VERTICAL);
-        connection.setPadding(dp(20), dp(4), dp(16), dp(10));
+        connection.setPadding(dp(16), dp(4), dp(16), dp(10));
         LinearLayout words = column();
         status = Ui.text(this, 15, R.color.ink);
         status.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        status.setSingleLine(true);
         where = Ui.text(this, 13, R.color.muted);
+        where.setSingleLine(true);
+        where.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(status);
         words.addView(where);
         connection.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -316,7 +339,7 @@ public class MainActivity extends Activity {
                 MainActivity.this.disconnect(stopServer);
             }
         }));
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         gap.setMarginStart(dp(8));
         connection.addView(retry, gap);
         connection.addView(change, new LinearLayout.LayoutParams(gap));
@@ -384,6 +407,8 @@ public class MainActivity extends Activity {
         bar.setBaselineAligned(false);
         primary = Ui.button(this, "", R.color.on_accent, R.color.up);
         primary.setTextSize(17);
+        primary.setSingleLine(true);
+        primary.setEllipsize(TextUtils.TruncateAt.END);
         primary.setOnClickListener(v -> {
             if (showingMac) download();
             else pickFiles();
@@ -409,7 +434,7 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(12), 0, dp(12), 0);
         t.setOnClickListener(onClick);
-        into.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+        into.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         return t;
     }
 
@@ -441,6 +466,7 @@ public class MainActivity extends Activity {
         location.setVisibility(showingMac && connected ? View.VISIBLE : View.GONE);
         filter.setVisibility(showingMac && (entries.size() >= FILTER_FROM || filter.length() > 0)
                 ? View.VISIBLE : View.GONE);
+        clipCard.setVisibility(showingMac && !clips.isEmpty() ? View.VISIBLE : View.GONE);
         paste.setVisibility(showingMac ? View.GONE : View.VISIBLE);
         empty.setVisibility(adapter.getCount() == 0 ? View.VISIBLE : View.GONE);
         adapter.notifyDataSetChanged();
@@ -745,6 +771,7 @@ public class MainActivity extends Activity {
         connected = false;
         sharedFolder = "";
         refreshing = false;
+        clips.clear();
         // Whatever failed against the old address or password gets another go.
         for (Transfer t : TransferService.queue) {
             if (t.state == Transfer.State.FAILED) {
@@ -774,6 +801,7 @@ public class MainActivity extends Activity {
         selected.clear();
         entries.clear();
         shown.clear();
+        clips.clear();
         folder = "/";
         filter.setText("");
         render();
@@ -818,28 +846,80 @@ public class MainActivity extends Activity {
         else render();
     }
 
-    private static final Pattern LINK = Pattern.compile("https?://[^\\s<>\"']+");
-
-    private static String firstLink(String text) {
-        Matcher m = LINK.matcher(text);
-        return m.find() ? m.group() : null;
+    /** Fills the clipboard card; an empty index hides it. Rows are only rebuilt when the index changes. */
+    private void showClips(List<MacFiles.Clip> items) {
+        boolean same = clips.size() == items.size();
+        for (int i = 0; same && i < items.size(); i++) {
+            same = clips.get(i).key().equals(items.get(i).key());
+        }
+        if (!same) {
+            clips.clear();
+            clips.addAll(items);
+            clipRows.removeAllViews();
+            for (MacFiles.Clip clip : clips) clipRows.addView(clipRow(clip));
+            clipScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    clips.size() > 4 ? dp(144) : ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        clipCard.setVisibility(showingMac && !clips.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    /** New text from the Mac lands on the clipboard, with the text shown and a link ready to open. */
-    private void offerClip(String text) {
-        if (text.equals(Server.prefs(this).getString("clipSeen", ""))) return;
-        Server.prefs(this).edit().putString("clipSeen", text).apply();
+    private View clipRow(MacFiles.Clip clip) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(44));
+        row.setPadding(0, dp(3), 0, dp(3));
+        row.setBackground(Ui.rounded(this, Color.TRANSPARENT, 10));
+        TextView preview = Ui.text(this, 13, R.color.ink);
+        preview.setText(clip.preview.isEmpty() ? clip.file : clip.preview);
+        preview.setMaxLines(1);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(preview, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView when = Ui.text(this, 11, R.color.muted);
+        when.setText(DateUtils.getRelativeTimeSpanString(clip.at * 1000,
+                System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
+        when.setPadding(dp(8), 0, 0, 0);
+        row.addView(when);
+        if (Objects.nonNull(clip.link)) {
+            TextView open = Ui.text(this, 12, R.color.down);
+            open.setText("Open");
+            open.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            open.setPadding(dp(12), dp(10), dp(6), dp(10));
+            open.setOnClickListener(v -> openLink(clip.link));
+            row.addView(open);
+        }
+        row.setOnClickListener(v -> copyClip(clip));
+        return row;
+    }
+
+    /** Copies one history item to the phone clipboard. */
+    private void copyClip(MacFiles.Clip clip) {
+        Server server = Server.load(this);
+        new Thread(() -> {
+            String text;
+            try {
+                text = MacFiles.clipText(server, clip.file);
+            } catch (IOException e) {
+                main.post(() -> toast("Couldn't read that item"));
+                return;
+            }
+            main.post(() -> {
+                getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText("dropx", text));
+                toast("Copied to clipboard");
+            });
+        }).start();
+    }
+
+    /** The newest item lands on the clipboard once; later refreshes leave it alone. */
+    private void offerClip(String key, String text) {
+        Server.prefs(this).edit().putString("clipSeen", key).apply();
         getSystemService(ClipboardManager.class)
                 .setPrimaryClip(ClipData.newPlainText("dropx", text));
         toast("Text from your Mac copied to the clipboard");
-        clipText.setText(text);
-        clipOpen.setVisibility(Objects.isNull(firstLink(text)) ? View.GONE : View.VISIBLE);
-        clipCard.setVisibility(View.VISIBLE);
     }
 
-    private void openClipLink() {
-        String link = firstLink(clipText.getText().toString());
-        if (Objects.isNull(link)) return;
+    private void openLink(String link) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link)));
         } catch (ActivityNotFoundException e) {
@@ -857,13 +937,14 @@ public class MainActivity extends Activity {
         boolean wantsName = sharedFolder.isEmpty();
         new Thread(() -> {
             MacFiles.Listing listing = null;
-            String clip = "";
+            List<MacFiles.Clip> history = new ArrayList<>();
+            String copyKey = "";
+            String copyText = "";
             String trouble = "";
             boolean reached = true;
             boolean refused = false;
             try {
                 listing = MacFiles.list(server, path);
-                clip = MacFiles.clipboard(server);
             } catch (MacFiles.Refused e) {
                 trouble = e.getMessage();
                 refused = true;
@@ -871,12 +952,32 @@ public class MainActivity extends Activity {
                 reached = false;
                 trouble = "Can't reach your Mac. It may have stopped after being idle: run dropx start. Both need the same Wi-Fi.";
             }
+            if (reached) {
+                try {
+                    history = MacFiles.clips(server);
+                    if (!history.isEmpty()
+                            && !history.get(0).key().equals(Server.prefs(this).getString("clipSeen", ""))) {
+                        String text = MacFiles.clipText(server, history.get(0).file);
+                        if (!text.isEmpty()) {
+                            copyKey = history.get(0).key();
+                            copyText = text;
+                        } else {
+                            // Nothing to copy, but do not fetch the same empty item on every refresh.
+                            Server.prefs(this).edit().putString("clipSeen", history.get(0).key()).apply();
+                        }
+                    }
+                } catch (IOException | JSONException | RuntimeException e) {
+                    history = new ArrayList<>();
+                }
+            }
             String name = wantsName && Objects.nonNull(listing) ? MacFiles.sharedFolder(server) : "";
             MacFiles.Listing result = listing;
+            List<MacFiles.Clip> fromMac = history;
+            String seen = copyKey;
+            String copied = copyText;
             String message = trouble;
             boolean ok = reached;
             boolean denied = refused;
-            String fromMac = clip;
             main.post(() -> {
                 if (request != generation || disconnected) return;
                 refreshing = false;
@@ -895,7 +996,8 @@ public class MainActivity extends Activity {
                 }
                 arrange();
                 if (!ok && !searched) find();
-                if (!fromMac.isEmpty()) offerClip(fromMac);
+                showClips(fromMac);
+                if (!copied.isEmpty()) offerClip(seen, copied);
                 render();
             });
         }).start();
@@ -919,20 +1021,15 @@ public class MainActivity extends Activity {
         else sendText(text);
     }
 
-    /** Text and links arrive on the Mac as a small .txt file. */
+    /** Text and links go straight to the Mac's clipboard inbox. */
     private void sendText(CharSequence text) {
-        String stamp = new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.ROOT).format(new Date());
-        File note = new File(getCacheDir(), "text " + stamp + ".txt");
-        try (OutputStream out = new FileOutputStream(note)) {
-            out.write(text.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            toast("Couldn't save that text");
-            return;
-        }
+        Server server = Server.load(this);
         setDisconnected(false);
-        TransferService.queue.add(Transfer.upload(Uri.fromFile(note), note.getName(), note.length()));
-        TransferService.wake(this);
         show(false);
+        new Thread(() -> {
+            boolean sent = server.putClip(text.toString());
+            main.post(() -> toast(sent ? "Text sent to your Mac" : "Couldn't send the text to your Mac"));
+        }).start();
     }
 
     private void pickFiles() {

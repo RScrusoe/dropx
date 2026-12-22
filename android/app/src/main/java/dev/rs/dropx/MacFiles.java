@@ -11,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,6 +23,27 @@ final class MacFiles {
     static final class Listing {
         final List<Entry> entries = new ArrayList<>();
         String free = "";
+    }
+
+    /** One item of the Mac's clipboard history. */
+    static final class Clip {
+        final String file;
+        /** Seconds since the epoch. */
+        final long at;
+        final String preview;
+        final String link;
+
+        Clip(String file, long at, String preview, String link) {
+            this.file = file;
+            this.at = at;
+            this.preview = preview;
+            this.link = link;
+        }
+
+        /** Identifies this item's content across refreshes. */
+        String key() {
+            return at + ":" + file;
+        }
     }
 
     /** The server answered, but not with a listing. */
@@ -54,11 +76,34 @@ final class MacFiles {
         }
     }
 
-    /** The Mac's latest clipboard text, published at /.dropx/clip.txt. Empty when there is none. */
-    static String clipboard(Server server) throws IOException {
-        HttpURLConnection c = server.open("/.dropx/clip.txt");
+    /** The Mac's clipboard history, newest first. Empty when there is none or the Mac does not publish it. */
+    static List<Clip> clips(Server server) throws IOException, JSONException {
+        List<Clip> items = new ArrayList<>();
+        HttpURLConnection c = server.open("/.dropx/clip/index.json");
         try {
-            if (c.getResponseCode() != 200) return "";
+            if (c.getResponseCode() != 200) return items;
+            JSONArray array = new JSONObject(Server.readBody(c)).optJSONArray("items");
+            if (Objects.isNull(array)) return items;
+            for (int i = 0; i < array.length() && items.size() < 20; i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (Objects.isNull(item)) continue;
+                String file = item.optString("file");
+                if (file.isEmpty()) continue;
+                // Android's optString turns a JSON null into the word "null", so check it first.
+                String link = item.isNull("link") ? "" : item.optString("link", "");
+                items.add(new Clip(file, item.optLong("at"), item.optString("preview"), link.isEmpty() ? null : link));
+            }
+            return items;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** The full text of one clipboard history item. */
+    static String clipText(Server server, String file) throws IOException {
+        HttpURLConnection c = server.open("/.dropx/clip/" + Uri.encode(file));
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("The Mac replied with error " + c.getResponseCode() + ".");
             return Server.readBody(c);
         } finally {
             c.disconnect();

@@ -49,6 +49,8 @@ final class Row extends LinearLayout {
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         detail = Ui.text(context, 13, R.color.muted);
         detail.setFontFeatureSettings("tnum");
+        detail.setMaxLines(2);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(title);
         words.addView(detail);
         addView(words, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));

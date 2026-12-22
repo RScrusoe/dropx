@@ -110,6 +110,10 @@ pub fn parse_log_line(line: &str) -> Option<(String, Direction)> {
         _ => return None,
     };
     let path = target.split('?').next().unwrap_or("").trim();
+    // The clipboard and stop channels are control traffic, not files.
+    if path.starts_with("/.dropx") {
+        return None;
+    }
     let name = clean_name(&percent_decode(path.rsplit('/').next().unwrap_or("")));
     if name.is_empty() {
         return None;
@@ -244,6 +248,8 @@ mod tests {
             "LOG: GET  /?ls @*",
             "LOG: GET  /folder/sub?ls&dots=1 @*",
             "LOG: GET  /.dropx/info.json @*",
+            "LOG: PUT  /.dropx-ctl/clip/1797949254000.txt @*",
+            "LOG: PUT  /.dropx-ctl/stop @*",
             "LOG: GET  /favicon.ico @*",
             "LOG: GET  /.cpr/something @*",
         ] {

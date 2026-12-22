@@ -9,6 +9,7 @@
     <color name="down_fill">#CDEFE2</color>
     <color name="fail">#BF3128</color>
     <color name="on_accent">#FFFFFF</color>
+    <color name="brand">#DA6105</color>
     <color name="kind_folder">#A66A00</color>
     <color name="kind_image">#8A3FD1</color>
     <color name="kind_video">#C2388A</color>

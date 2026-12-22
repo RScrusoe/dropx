@@ -8,7 +8,7 @@
 
     <application
         android:label="Dropx"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/Dropx"
         android:usesCleartextTraffic="true"
         android:allowBackup="false">
