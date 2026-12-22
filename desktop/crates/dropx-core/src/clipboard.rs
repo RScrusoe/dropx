@@ -188,6 +188,11 @@ fn prune(dir: &std::path::Path, keep: usize) -> Result<()> {
     Ok(())
 }
 
+/// The texts this Mac sent to the phone, newest first.
+pub fn outgoing_texts(paths: &Paths, limit: usize) -> Result<Vec<(PathBuf, String)>> {
+    latest_texts(&outgoing_clip_dir(paths), limit)
+}
+
 /// The newest `.txt` or `.md` in the primary shared folder that did not come
 /// from this Mac, with its text.
 pub fn newest_text_from_phone(paths: &Paths) -> Result<Option<(PathBuf, String)>> {
@@ -274,6 +279,9 @@ mod tests {
         let first = send_clipboard(&paths, "hello").unwrap();
         assert!(first.starts_with(outgoing_clip_dir(&paths)));
         assert_eq!(fs::read_to_string(&first).unwrap(), "hello");
+        let out = outgoing_texts(&paths, 5).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, "hello");
         // Older phone apps read the single file.
         assert_eq!(
             fs::read_to_string(paths.info_dir().join("clip.txt")).unwrap(),

@@ -30,6 +30,16 @@ fn scene_clipboard(s: &mut State) {
         ),
     ];
     s.clipboard_in = s.clipboard_recent.first().cloned();
+    s.clipboard_out_recent = vec![
+        (
+            std::path::PathBuf::from("/tmp/sent-link.txt"),
+            "https://example.com/sent-earlier".into(),
+        ),
+        (
+            std::path::PathBuf::from("/tmp/code-snippet.txt"),
+            "cargo test --workspace".into(),
+        ),
+    ];
 }
 fn scene_settings(s: &mut State) {
     s.tab = Tab::Settings;

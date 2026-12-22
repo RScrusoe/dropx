@@ -1005,6 +1005,48 @@ fn clipboard(s: &State) -> El {
                                 .font(t.tiny())
                                 .color(t.text_muted),
                         ),
+                )
+                .child(if s.clipboard_out_recent.is_empty() {
+                    el()
+                } else {
+                    section_label(s, "Earlier")
+                })
+                .children(
+                    s.clipboard_out_recent
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (path, content))| {
+                            let link = first_link(content);
+                            row()
+                                .w_full()
+                                .h(26.0)
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(file_label(path))
+                                        .font(t.small())
+                                        .color(t.text_secondary)
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .single_line(),
+                                )
+                                .child(button(
+                                    s,
+                                    &format!("clip-out-copy-{i}"),
+                                    "Copy",
+                                    Action::CopyOutgoingClip(i),
+                                    Kind::Ghost,
+                                ))
+                                .children(link.map(|link| {
+                                    button(
+                                        s,
+                                        &format!("clip-out-open-{i}"),
+                                        "Open",
+                                        Action::OpenLink(link),
+                                        Kind::Ghost,
+                                    )
+                                }))
+                        }),
                 ),
         ))
 }

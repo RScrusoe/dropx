@@ -136,6 +136,7 @@ pub enum Action {
     SendClipboard,
     CopyFromPhone,
     CopyClip(usize),
+    CopyOutgoingClip(usize),
     OpenLink(String),
     RefreshClip,
     ClearHistory,
@@ -233,6 +234,7 @@ pub struct State {
     pub history_filter: HistoryFilter,
     pub clipboard_in: Option<(PathBuf, String)>,
     pub clipboard_recent: Vec<(PathBuf, String)>,
+    pub clipboard_out_recent: Vec<(PathBuf, String)>,
     pub clipboard_out: TextEdit,
     pub toast: Option<Toast>,
     pub now: f64,
@@ -297,6 +299,7 @@ impl State {
             history_filter: HistoryFilter::All,
             clipboard_in: None,
             clipboard_recent: Vec::new(),
+            clipboard_out_recent: Vec::new(),
             clipboard_out: TextEdit::new(""),
             toast: None,
             now: 0.0,
@@ -994,6 +997,12 @@ impl State {
                     self.toast("Copied to the Mac clipboard", Tone::Success);
                 }
             }
+            Action::CopyOutgoingClip(i) => {
+                if let Some((_, text)) = self.clipboard_out_recent.get(i).cloned() {
+                    tx.copy(text);
+                    self.toast("Copied to the Mac clipboard", Tone::Success);
+                }
+            }
             Action::CopyClip(i) => {
                 if let Some((_, text)) = self.clipboard_recent.get(i).cloned() {
                     tx.copy(text);
@@ -1093,6 +1102,7 @@ impl State {
     }
 
     fn refresh_clip(&mut self) -> bool {
+        self.clipboard_out_recent = clipboard::outgoing_texts(&self.paths, 8).unwrap_or_default();
         match clipboard::recent_texts_from_phone(&self.paths, 8) {
             Ok(found) => {
                 let changed = found.len() != self.clipboard_recent.len()
