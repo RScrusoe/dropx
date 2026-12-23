@@ -82,6 +82,10 @@ pub fn load(paths: &Paths, limit: usize) -> Result<Vec<HistoryEntry>> {
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
+    // Older versions stored the raw up2k chunk description as the name.
+    for entry in &mut entries {
+        entry.name = clean_name(&entry.name);
+    }
     entries.reverse();
     if limit > 0 {
         entries.truncate(limit);
@@ -272,6 +276,17 @@ mod tests {
             ),
             Some(("text 2026-12-22 19.50.54.txt".to_string(), Direction::In))
         );
+    }
+
+    #[test]
+    fn a_stored_chunk_blob_is_cleaned_on_load() {
+        let temp = TempDir::new("history-blob");
+        let paths = temp.paths();
+        let mut e = entry("x", Direction::In, 1);
+        e.name = "' json={'hash': '1 chunks', 'name': 'text 2026-12-22 19.50.54.txt', 'lmod': 1, 'size': 50}".into();
+        record(&paths, &e).unwrap();
+        let loaded = load(&paths, 10).unwrap();
+        assert_eq!(loaded[0].name, "text 2026-12-22 19.50.54.txt");
     }
 
     #[test]
