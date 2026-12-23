@@ -418,6 +418,12 @@ fn files(s: &State) -> El {
                         Action::Refresh,
                         Kind::Secondary,
                     )),
+                None if !s.search.text.is_empty() => empty_state(
+                    s,
+                    "No file matches that",
+                    "Try part of a name, or search all folders.",
+                    "⌕",
+                ),
                 None => empty_state(
                     s,
                     "No files yet",
