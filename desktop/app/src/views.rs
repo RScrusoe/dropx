@@ -771,11 +771,13 @@ fn history_row(s: &State, i: usize, entry: &dropx_core::HistoryEntry) -> El {
 
 fn history(s: &State) -> El {
     let t = s.theme;
+    let needle = s.history_search.text.to_lowercase();
     let visible: Vec<(usize, dropx_core::HistoryEntry)> = s
         .history
         .iter()
         .enumerate()
         .filter(|(_, e)| s.history_filter.keeps(e.direction))
+        .filter(|(_, e)| needle.is_empty() || e.name.to_lowercase().contains(&needle))
         .map(|(i, e)| (i, e.clone()))
         .collect();
     let mut list = col().key("history-list").w_full().gap(2.0);
@@ -799,6 +801,7 @@ fn history(s: &State) -> El {
         let version = (
             count,
             s.history_filter.title(),
+            s.history_search.text.clone(),
             s.history.first().map(|e| e.name.clone()),
             s.history.len(),
         );
@@ -865,6 +868,20 @@ fn history(s: &State) -> El {
                     Action::ClearHistory,
                     Kind::Ghost,
                 )),
+        )
+        .child(
+            text_input(&s.history_search, t.body())
+                .key("history-search")
+                .placeholder("Search transfers", t.text_muted)
+                .single_line()
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .radius(7.0)
+                .fill(t.card)
+                .color(t.text)
+                .caret(t.text, t.selection)
+                .on_edit(|s: &mut State| &mut s.history_search),
         )
         .child(
             col()
