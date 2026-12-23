@@ -111,6 +111,12 @@ final class ConnectionSheet {
         e.setSingleLine(true);
         e.setTextSize(16);
         e.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+        e.setBackground(Ui.pill(activity, activity.getColor(R.color.rule)));
+        e.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 10), Ui.dp(activity, 16), Ui.dp(activity, 10));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gap.topMargin = Ui.dp(activity, 8);
+        e.setLayoutParams(gap);
         return e;
     }
 }

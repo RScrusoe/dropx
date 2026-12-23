@@ -93,7 +93,8 @@ final class Row extends LinearLayout {
     }
 
     void progress(int percent, int color) {
-        fill.setColor(color);
+        // A translucent wash, so a running transfer never looks like a selected row.
+        fill.setColor((color & 0x00FFFFFF) | 0x59000000);
         progress.setLevel(percent * 100);
     }
 }

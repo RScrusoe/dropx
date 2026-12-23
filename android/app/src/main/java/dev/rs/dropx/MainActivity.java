@@ -188,9 +188,6 @@ public class MainActivity extends Activity {
         location.setSingleLine(true);
         location.setEllipsize(TextUtils.TruncateAt.START);
         location.setPadding(dp(16), dp(10), dp(16), dp(2));
-        location.setOnClickListener(v -> {
-            if (!folder.equals("/")) up();
-        });
         root.addView(location);
 
         filter = new EditText(this);
@@ -510,19 +507,25 @@ public class MainActivity extends Activity {
             location.setText(mounts > 1 ? mounts + " shared folders on your Mac" : "Folder on Mac: " + root);
         }
 
+        location.setOnClickListener(folder.equals("/") ? null : v -> up());
+
         long files = shown.stream().filter(e -> !e.folder).count();
         long bytes = shown.stream().filter(e -> !e.folder).mapToLong(e -> e.size).sum();
         if (selecting) {
             long picked = selected.values().stream().mapToLong(e -> e.size).sum();
             summary.setText(selected.size() + " selected" + (picked > 0 ? ", " + Server.size(picked) : ""));
             firstAction.setText("Select all");
+            firstAction.setVisibility(View.VISIBLE);
             secondAction.setText("Cancel");
+            secondAction.setVisibility(View.VISIBLE);
             primary.setText("Download " + selected.size() + (selected.size() == 1 ? " item" : " items"));
             primary.setVisibility(selected.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         } else {
             summary.setText(files == 0 ? "" : files + (files == 1 ? " file, " : " files, ") + Server.size(bytes));
             firstAction.setText(shown.size() > 1 ? "Sort: " + SORTS[sort()] : "");
+            firstAction.setVisibility(shown.size() > 1 ? View.VISIBLE : View.GONE);
             secondAction.setText(shown.isEmpty() ? "" : "Select");
+            secondAction.setVisibility(shown.isEmpty() ? View.GONE : View.VISIBLE);
             long fresh = freshFiles().size();
             primary.setText(fresh > 0 && fresh < files ? "Download " + fresh + " new" : "Download all");
             primary.setVisibility(shown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
@@ -547,7 +550,9 @@ public class MainActivity extends Activity {
         if (speed > 0) text += ", " + Server.size(speed) + "/s, " + duration(remaining / speed) + " left";
         summary.setText(text);
         firstAction.setText(total - finished > 1 ? "Cancel all" : "");
+        firstAction.setVisibility(total - finished > 1 ? View.VISIBLE : View.GONE);
         secondAction.setText(finished > 0 ? "Clear finished" : "");
+        secondAction.setVisibility(finished > 0 ? View.VISIBLE : View.GONE);
         primary.setText("Send files");
         primary.setVisibility(View.VISIBLE);
         empty.setText("Send files with the button below, or share photos, files and links to dropx from any app.");
