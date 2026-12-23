@@ -710,14 +710,76 @@ fn file_row(s: &State, e: &dropx_core::Entry) -> El {
 
 // ---------------------------------------------------------------- history
 
+fn history_row(s: &State, i: usize, entry: &dropx_core::HistoryEntry) -> El {
+    let t = s.theme;
+    let (badge, color) = match entry.direction {
+        dropx_core::Direction::In => ("IN", t.success),
+        dropx_core::Direction::Out => ("OUT", t.accent),
+    };
+    row()
+        .key(format!("history-{i}"))
+        .w_full()
+        .h(layout::ROW)
+        .px(9.0)
+        .gap(10.0)
+        .center_y()
+        .radius(7.0)
+        .hover(t.hover)
+        .child(
+            el().size(34.0, 22.0)
+                .radius(5.0)
+                .fill(color.alpha(0.14))
+                .center()
+                .child(text(badge).font(t.tiny()).color(color)),
+        )
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(entry.name.clone())
+                        .font(t.body_medium())
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(s.history_label(entry))
+                        .font(t.tiny())
+                        .color(t.text_muted),
+                ),
+        )
+        .child(row_button(
+            s,
+            &format!("history-open-{i}"),
+            &icons::CHEVRON_RIGHT,
+            Action::OpenHistory(i),
+        ))
+        .child(row_button(
+            s,
+            &format!("history-reveal-{i}"),
+            &icons::EYE,
+            Action::RevealHistory(i),
+        ))
+        .on_secondary_press(move |s: &mut State, point, tx: &mut Tx| {
+            s.apply(
+                Action::OpenMenu(MenuTarget::History(i), point.x, point.y),
+                tx,
+            )
+        })
+}
+
 fn history(s: &State) -> El {
     let t = s.theme;
-    let mut list = col().key("history-list").w_full().gap(2.0);
-    let any = s
+    let visible: Vec<(usize, dropx_core::HistoryEntry)> = s
         .history
         .iter()
-        .any(|e| s.history_filter.keeps(e.direction));
-    if !any {
+        .enumerate()
+        .filter(|(_, e)| s.history_filter.keeps(e.direction))
+        .map(|(i, e)| (i, e.clone()))
+        .collect();
+    let mut list = col().key("history-list").w_full().gap(2.0);
+    if visible.is_empty() {
         list = list.child(empty_state(
             s,
             match s.history_filter {
@@ -728,68 +790,27 @@ fn history(s: &State) -> El {
             "Files sent or received will show up here.",
             "↕",
         ));
-    }
-    for (i, entry) in s.history.iter().enumerate() {
-        if !s.history_filter.keeps(entry.direction) {
-            continue;
-        }
-        let (badge, color) = match entry.direction {
-            dropx_core::Direction::In => ("IN", t.success),
-            dropx_core::Direction::Out => ("OUT", t.accent),
-        };
-        list = list.child(
-            row()
-                .key(format!("history-{i}"))
-                .w_full()
-                .h(layout::ROW)
-                .px(9.0)
-                .gap(10.0)
-                .center_y()
-                .radius(7.0)
-                .hover(t.hover)
-                .child(
-                    el().size(34.0, 22.0)
-                        .radius(5.0)
-                        .fill(color.alpha(0.14))
-                        .center()
-                        .child(text(badge).font(t.tiny()).color(color)),
-                )
-                .child(
-                    col()
-                        .gap(1.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            text(entry.name.clone())
-                                .font(t.body_medium())
-                                .color(t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(s.history_label(entry))
-                                .font(t.tiny())
-                                .color(t.text_muted),
-                        ),
-                )
-                .child(row_button(
-                    s,
-                    &format!("history-open-{i}"),
-                    &icons::CHEVRON_RIGHT,
-                    Action::OpenHistory(i),
-                ))
-                .child(row_button(
-                    s,
-                    &format!("history-reveal-{i}"),
-                    &icons::EYE,
-                    Action::RevealHistory(i),
-                ))
-                .on_secondary_press(move |s: &mut State, point, tx: &mut Tx| {
-                    s.apply(
-                        Action::OpenMenu(MenuTarget::History(i), point.x, point.y),
-                        tx,
-                    )
-                }),
+    } else {
+        // Only the rows on screen are built, like the file list.
+        let count = visible.len();
+        let rows: Rc<Vec<(usize, dropx_core::HistoryEntry)>> = Rc::new(visible);
+        let keys = rows.clone();
+        let items = rows.clone();
+        let version = (
+            count,
+            s.history_filter.title(),
+            s.history.first().map(|e| e.name.clone()),
+            s.history.len(),
         );
+        list = list
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                layout::ROW + 2.0,
+                move |_: &State, i| std::borrow::Cow::Owned(format!("history-{}", keys[i].0)),
+                move |s: &State, i| history_row(s, items[i].0, &items[i].1),
+            )
+            .virtual_rows_version(version);
     }
     col()
         .key("history")
