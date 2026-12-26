@@ -19,6 +19,7 @@ import java.util.Objects;
 final class Row extends LinearLayout {
     final TextView title;
     final TextView detail;
+    final TextView priority;
     final TextView action;
     private final TextView badge;
     private final GradientDrawable tile = new GradientDrawable();
@@ -54,6 +55,12 @@ final class Row extends LinearLayout {
         words.addView(title);
         words.addView(detail);
         addView(words, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+
+        priority = Ui.text(context, 18, R.color.muted);
+        priority.setGravity(Gravity.CENTER);
+        priority.setFocusable(false);
+        priority.setVisibility(GONE);
+        addView(priority, new LayoutParams(Ui.dp(context, 48), Ui.dp(context, 48)));
 
         action = Ui.text(context, 20, R.color.muted);
         action.setGravity(Gravity.CENTER);

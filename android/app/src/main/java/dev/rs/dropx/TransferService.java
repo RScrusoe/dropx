@@ -21,35 +21,40 @@ import android.os.SystemClock;
 import android.provider.OpenableColumns;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Semaphore;
 
 /** Works through the queue with the app closed or the screen off. */
 public class TransferService extends Service {
     static final int CONNECTIONS = 6;
+    static final int READERS = Math.min(4, Runtime.getRuntime().availableProcessors());
     private static final int FILES_AT_ONCE = 6;
+    // Few big files at once, so a small one added later finds room to start.
+    private static final int BIG_FILES_AT_ONCE = 3;
+    private static final long BIG_FILE = 64 * 1024 * 1024;
     private static final String ACTION_CANCEL = "dev.rs.dropx.CANCEL";
     private static final String CHANNEL = "transfers";
     private static final int ONGOING_ID = 1;
     private static final int DONE_ID = 2;
 
     static final List<Transfer> queue = new CopyOnWriteArrayList<>();
-    // Fair, so a small file gets the next free connection instead of waiting out the big ones.
-    static final Semaphore slots = new Semaphore(CONNECTIONS, true);
+    static final Slots slots = new Slots(CONNECTIONS, 4);
+    /** Limits how many chunks are read and hashed at once, across all files. */
+    static final Slots readers = new Slots(READERS, Math.max(1, READERS - 1));
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationManager notifications;
     private PowerManager.WakeLock wakeLock;
     private final List<WifiManager.WifiLock> wifiLocks = new ArrayList<>();
-    private int running;
+    private final List<Transfer> running = new ArrayList<>();
 
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
             fill();
-            if (running > 0) {
+            if (!running.isEmpty()) {
                 notifications.notify(ONGOING_ID, ongoing());
                 main.postDelayed(this, 700);
             }
@@ -114,7 +119,7 @@ public class TransferService extends Service {
         }
         main.removeCallbacks(ticker);
         fill();
-        if (running == 0) finish();
+        if (running.isEmpty()) finish();
         else main.postDelayed(ticker, 700);
         return START_NOT_STICKY;
     }
@@ -153,21 +158,44 @@ public class TransferService extends Service {
 
     // Main thread only, so starting and finishing cannot race.
     private void fill() {
-        for (Transfer t : queue) {
-            if (running >= FILES_AT_ONCE) return;
-            if (t.state != Transfer.State.WAITING) continue;
-            t.state = Transfer.State.PREPARING;
-            running++;
-            t.startedAt = SystemClock.elapsedRealtime();
-            new Thread(() -> {
-                transfer(t);
-                main.post(() -> {
-                    running--;
-                    fill();
-                    if (running == 0) finish();
-                });
-            }).start();
+        for (Transfer t = nextToStart(); Objects.nonNull(t); t = nextToStart()) {
+            start(t);
         }
+    }
+
+    /** The oldest file goes first; while it runs, the smallest ones that fit join it. */
+    private Transfer nextToStart() {
+        return queue.stream()
+                .filter(t -> t.state == Transfer.State.WAITING && fits(t))
+                .min(Comparator.comparing((Transfer t) -> t.priority)
+                        .thenComparingLong(t -> running.isEmpty() ? t.order : t.size)
+                        .thenComparingLong(t -> t.order))
+                .orElse(null);
+    }
+
+    /** Files of a lower priority never keep a more important one from starting. */
+    private boolean fits(Transfer t) {
+        int files = 0, big = 0;
+        for (Transfer other : running) {
+            if (other.priority.compareTo(t.priority) > 0) continue;
+            files++;
+            if (other.size >= BIG_FILE) big++;
+        }
+        return files < FILES_AT_ONCE && (t.size < BIG_FILE || big < BIG_FILES_AT_ONCE);
+    }
+
+    private void start(Transfer t) {
+        t.state = Transfer.State.PREPARING;
+        running.add(t);
+        t.startedAt = SystemClock.elapsedRealtime();
+        new Thread(() -> {
+            transfer(t);
+            main.post(() -> {
+                running.remove(t);
+                fill();
+                if (running.isEmpty()) finish();
+            });
+        }).start();
     }
 
     private void transfer(Transfer t) {

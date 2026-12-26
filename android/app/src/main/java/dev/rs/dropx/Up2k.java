@@ -33,7 +33,8 @@ import java.util.Objects;
 /** Client for copyparty's up2k protocol: hash in chunks, ask what is missing, send only that. */
 final class Up2k {
     private static final long MIB = 1024 * 1024;
-    private static final long REQUEST_BYTES = 16 * MIB;
+    // A connection changes files only between requests, so smaller ones make priorities act sooner.
+    private static final long REQUEST_BYTES = 8 * MIB;
     private static final int MAX_STITCHED = 32;
 
     private Up2k() {
@@ -120,31 +121,37 @@ final class Up2k {
         String[] ids = new String[(int) ((size + chunk - 1) / chunk)];
         List<Integer> all = new ArrayList<>();
         for (int i = 0; i < ids.length; i++) all.add(i);
-        int cores = Math.min(4, Runtime.getRuntime().availableProcessors());
-        Parallel.forEach(all, cores, i -> {
-            MessageDigest sha;
+        Parallel.forEach(all, TransferService.READERS, i -> {
+            if (!TransferService.readers.acquire(t)) return;
             try {
-                sha = MessageDigest.getInstance("SHA-512");
-            } catch (NoSuchAlgorithmException e) {
-                throw new IOException(e);
+                ids[i] = hashChunk(t, file, i * chunk, Math.min(size, (i + 1) * chunk));
+            } finally {
+                TransferService.readers.release(t);
             }
-            ByteBuffer buf = ByteBuffer.allocate(256 * 1024);
-            long position = i * chunk;
-            long end = Math.min(size, position + chunk);
-            while (position < end && !t.cancelled) {
-                buf.clear();
-                buf.limit((int) Math.min(buf.capacity(), end - position));
-                int n = file.read(buf, position);
-                if (n < 0) throw new Fatal("File changed while reading");
-                sha.update(buf.array(), 0, n);
-                position += n;
-                t.done.addAndGet(n);
-            }
-            byte[] digest = sha.digest();
-            ids[i] = Base64.encodeToString(digest, 0, 33, Base64.URL_SAFE | Base64.NO_WRAP);
         });
         t.done.set(0);
         return ids;
+    }
+
+    private static String hashChunk(Transfer t, FileChannel file, long position, long end) throws Exception {
+        MessageDigest sha;
+        try {
+            sha = MessageDigest.getInstance("SHA-512");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+        ByteBuffer buf = ByteBuffer.allocate(256 * 1024);
+        while (position < end && !t.cancelled) {
+            buf.clear();
+            buf.limit((int) Math.min(buf.capacity(), end - position));
+            int n = file.read(buf, position);
+            if (n < 0) throw new Fatal("File changed while reading");
+            sha.update(buf.array(), 0, n);
+            position += n;
+            t.done.addAndGet(n);
+        }
+        byte[] digest = sha.digest();
+        return Base64.encodeToString(digest, 0, 33, Base64.URL_SAFE | Base64.NO_WRAP);
     }
 
     /** Returns null when the server already has the file. */
@@ -208,7 +215,7 @@ final class Up2k {
         long position = run[0] * chunk;
         long end = Math.min(size, (run[1] + 1L) * chunk);
 
-        TransferService.slots.acquire();
+        if (!TransferService.slots.acquire(t)) return;
         HttpURLConnection c = null;
         try {
             if (t.cancelled) return;
@@ -238,7 +245,7 @@ final class Up2k {
             if (code != 200) throw new IOException("Mac replied " + code);
         } finally {
             if (Objects.nonNull(c)) t.connections.remove(c);
-            TransferService.slots.release();
+            TransferService.slots.release(t);
         }
     }
 }

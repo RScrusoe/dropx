@@ -80,6 +80,7 @@ The top of the screen shows **Connected**, **Not connected** or **Password neede
 - **Multi-select:** long-press a file or folder, or tap **Select**, then download the selection.
 - **Find files:** search the current folder, and sort by newest, name or size.
 - **Transfers:** progress, speed and time left for each file, with cancel and retry. Tap a finished download to open it; long-press to share it.
+- **Priority:** the oldest file gets most of the connection and the files closest to done share the rest, so adding files does not stall the one already moving. Tap a running or waiting file (or its **⇅**) to change it: **First** goes before everything else, **Last** waits until nothing else needs the connection. A change takes effect within a few seconds, even mid-transfer.
 - **Downloads** land in the phone's `Downloads` folder, keeping the Mac's folder structure. A ✓ marks files you already have.
 - **Interruptions:** transfers retry and resume after a Wi-Fi drop or a server restart.
 

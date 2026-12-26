@@ -2,6 +2,7 @@ package dev.rs.dropx;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -53,6 +54,8 @@ public class MainActivity extends Activity {
     private static final int PORT = 3923;
     private static final int FILTER_FROM = 9;
     private static final String[] SORTS = {"Newest", "Name", "Largest"};
+    /** Labels for Transfer.Priority, in its order. */
+    private static final String[] PRIORITIES = {"First", "Normal", "Last"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Entry> entries = new ArrayList<>();
@@ -542,7 +545,7 @@ public class MainActivity extends Activity {
         for (Transfer t : TransferService.queue) {
             if (t.state == Transfer.State.DONE) done++;
             if (t.finished()) finished++;
-            else remaining += Math.max(0, t.size - t.done.get());
+            else remaining += t.remaining();
             speed += t.speed();
         }
         int total = TransferService.queue.size();
@@ -577,6 +580,24 @@ public class MainActivity extends Activity {
             render();
         });
         row.action.setClickable(!done);
+        row.priority.setVisibility(t.finished() ? View.GONE : View.VISIBLE);
+        row.priority.setText(t.priority == Transfer.Priority.HIGH ? "▲"
+                : t.priority == Transfer.Priority.LOW ? "▼" : "⇅");
+        row.priority.setTextColor(t.priority == Transfer.Priority.HIGH ? accent : getColor(R.color.muted));
+        row.priority.setContentDescription("Priority: " + PRIORITIES[t.priority.ordinal()]);
+        row.priority.setOnClickListener(v -> choosePriority(t));
+    }
+
+    private void choosePriority(Transfer t) {
+        new AlertDialog.Builder(this)
+                .setTitle(t.name)
+                .setSingleChoiceItems(PRIORITIES, t.priority.ordinal(), (dialog, which) -> {
+                    t.priority = Transfer.Priority.values()[which];
+                    dialog.dismiss();
+                    render();
+                })
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     private String describe(Transfer t) {
@@ -587,6 +608,7 @@ public class MainActivity extends Activity {
             case PREPARING:
                 return "Checking file, " + t.percent() + "%";
             case MOVING: {
+                if (t.connections.isEmpty()) return "Waiting its turn, " + t.percent() + "% of " + size;
                 String moving = Server.size(t.done.get()) + " of " + size;
                 long speed = t.speed();
                 return speed == 0 ? moving
@@ -622,6 +644,7 @@ public class MainActivity extends Activity {
         row.detail.setText(Objects.nonNull(running) ? describe(running) : saved ? detail + ", on phone" : detail);
         row.detail.setTextColor(getColor(R.color.muted));
         row.progress(Objects.nonNull(running) ? running.percent() : 0, getColor(R.color.down_fill));
+        row.priority.setVisibility(View.GONE);
         row.action.setText(selecting ? "" : e.folder ? "›" : Objects.nonNull(running) ? "…" : saved ? "✓" : "↓");
         row.action.setTextColor(getColor(R.color.down));
         row.action.setContentDescription(null);
@@ -641,6 +664,8 @@ public class MainActivity extends Activity {
             TransferService.wake(this);
         } else if (t.state == Transfer.State.DONE && !t.upload) {
             view(t.uri);
+        } else if (!t.finished()) {
+            choosePriority(t);
         }
     }
 

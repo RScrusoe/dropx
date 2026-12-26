@@ -12,7 +12,14 @@ import java.util.concurrent.atomic.AtomicLong;
 final class Transfer {
     enum State { WAITING, PREPARING, MOVING, RETRYING, DONE, FAILED, CANCELLED }
 
+    /** Highest first; the order is what the scheduler compares. */
+    enum Priority { HIGH, NORMAL, LOW }
+
+    private static final AtomicLong created = new AtomicLong();
+
     final boolean upload;
+    final long order = created.getAndIncrement();
+    volatile Priority priority = Priority.NORMAL;
     /** Source for uploads; destination for finished downloads. */
     volatile Uri uri;
     /** Server path of a download, already URL-encoded. */
@@ -54,6 +61,8 @@ final class Transfer {
         if (finished()) return;
         cancelled = true;
         if (state == State.WAITING) state = State.CANCELLED;
+        TransferService.slots.wake();
+        TransferService.readers.wake();
         // Disconnecting can block on the socket, so keep it off the main thread.
         new Thread(this::disconnect).start();
     }
@@ -85,6 +94,10 @@ final class Transfer {
             sampleBytes = bytes;
         }
         return speed;
+    }
+
+    long remaining() {
+        return Math.max(0, size - done.get());
     }
 
     int percent() {

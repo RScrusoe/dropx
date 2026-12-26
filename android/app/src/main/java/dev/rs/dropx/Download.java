@@ -88,7 +88,7 @@ final class Download {
 
     private static void get(Server server, Transfer t, Segment s, FileChannel out, String[] version)
             throws Exception {
-        TransferService.slots.acquire();
+        if (!TransferService.slots.acquire(t)) return;
         HttpURLConnection c = null;
         try {
             if (t.cancelled) return;
@@ -122,7 +122,7 @@ final class Download {
             }
         } finally {
             if (Objects.nonNull(c)) t.connections.remove(c);
-            TransferService.slots.release();
+            TransferService.slots.release(t);
         }
     }
 }
